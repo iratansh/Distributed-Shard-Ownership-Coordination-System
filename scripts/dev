@@ -4,13 +4,16 @@
 #
 # Usage: scripts/dev <command> [args...]
 #
-#   image            Build (or rebuild) the dev image.
-#   shell            Open an interactive shell in the container.
-#   configure        Configure the CMake build tree.
-#   build            Configure if needed, then build.
-#   test [args...]   Build, then run ctest (extra args are passed to ctest).
-#   run <cmd...>     Run an arbitrary command in the container.
-#   clean            Delete the build volume.
+#   image                         Build (or rebuild) the dev image.
+#   shell                         Open an interactive shell in the container.
+#   configure [preset]            Configure the CMake build tree.
+#   build [preset]                Configure, then build.
+#   test [preset] [ctest args]    Configure, build, then run ctest.
+#   check                         Run `test` for every preset.
+#   run <cmd...>                  Run an arbitrary command in the container.
+#   clean                         Delete the build volume.
+#
+# Presets: debug (default), release, asan, tsan. See CMakePresets.json.
 #
 # The repository is mounted at /workspace. Build output goes to a named Docker
 # volume mounted at /build, so no build artifacts are written to the host tree.
@@ -19,13 +22,14 @@ set -euo pipefail
 
 IMAGE="dsoc-dev:latest"
 BUILD_VOLUME="dsoc-build"
-BUILD_DIR="/build/default"
+PRESETS=(debug release asan tsan)
+DEFAULT_PRESET="debug"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DOCKER_DIR="${REPO_ROOT}/deployment/docker"
 
 usage() {
-    sed -n '3,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "${BASH_SOURCE[0]}"
 }
 
 build_image() {
@@ -44,18 +48,42 @@ in_container() {
     if [[ -t 0 && -t 1 ]]; then
         tty_flags=(-it)
     fi
-    docker run --rm "${tty_flags[@]}" \
+    # The ${a[@]+...} form keeps empty arrays safe under `set -u` on bash 3.2 (macOS).
+    docker run --rm ${tty_flags[@]+"${tty_flags[@]}"} \
         -v "${REPO_ROOT}:/workspace" \
         -v "${BUILD_VOLUME}:/build" \
         -w /workspace \
         "${IMAGE}" "$@"
 }
 
-configure_cmd="cmake -S /workspace -B ${BUILD_DIR} -G Ninja -DCMAKE_BUILD_TYPE=Debug"
-build_cmd="{ [ -f ${BUILD_DIR}/build.ninja ] || ${configure_cmd}; } && cmake --build ${BUILD_DIR}"
+validate_preset() {
+    local p
+    for p in "${PRESETS[@]}"; do
+        [[ "$1" == "${p}" ]] && return 0
+    done
+    echo "unknown preset: $1 (expected one of: ${PRESETS[*]})" >&2
+    exit 2
+}
+
+# Shell snippet that configures and builds a preset inside the container.
+build_script() {
+    echo "cmake --preset $1 >/dev/null && cmake --build --preset $1"
+}
 
 cmd="${1:-}"
 [[ $# -gt 0 ]] && shift
+
+# Commands that take an optional leading preset argument.
+preset="${DEFAULT_PRESET}"
+case "${cmd}" in
+    configure|build|test)
+        if [[ $# -gt 0 && "$1" != -* ]]; then
+            preset="$1"
+            shift
+        fi
+        validate_preset "${preset}"
+        ;;
+esac
 
 case "${cmd}" in
     image)
@@ -65,13 +93,20 @@ case "${cmd}" in
         in_container bash
         ;;
     configure)
-        in_container bash -c "${configure_cmd}"
+        in_container cmake --preset "${preset}"
         ;;
     build)
-        in_container bash -c "${build_cmd}"
+        in_container bash -c "$(build_script "${preset}")"
         ;;
     test)
-        in_container bash -c "${build_cmd} && ctest --test-dir ${BUILD_DIR} --output-on-failure \"\$@\"" _ "$@"
+        in_container bash -c "$(build_script "${preset}") && ctest --preset ${preset} \"\$@\"" \
+            _ "$@"
+        ;;
+    check)
+        for p in "${PRESETS[@]}"; do
+            echo "==> ${p}"
+            in_container bash -c "$(build_script "${p}") && ctest --preset ${p}"
+        done
         ;;
     run)
         [[ $# -gt 0 ]] || { echo "run: missing command" >&2; exit 2; }

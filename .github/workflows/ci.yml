@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.preset }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [debug, release, asan, tsan]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Sanitizer runtimes in LLVM 18 fail with "unexpected memory mapping"
+      # when the host kernel uses 32 bits of mmap ASLR entropy (the default on
+      # recent Ubuntu runner kernels). Containers share the host kernel, so
+      # this has to be set on the runner itself.
+      - name: Reduce mmap ASLR entropy for sanitizers
+        if: matrix.preset == 'asan' || matrix.preset == 'tsan'
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build dev image
+        uses: docker/build-push-action@v6
+        with:
+          context: deployment/docker
+          file: deployment/docker/dev.Dockerfile
+          tags: dsoc-dev:latest
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and test
+        run: scripts/dev test ${{ matrix.preset }}

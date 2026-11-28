@@ -11,6 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         # Toolchains: GCC 13 is the default compiler; Clang 18 for sanitizers and tooling.
         build-essential \
         clang-18 \
+        libclang-rt-18-dev \
         lld-18 \
         llvm-18 \
         clang-format-18 \
