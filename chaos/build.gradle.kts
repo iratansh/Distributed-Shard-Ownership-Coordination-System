@@ -9,10 +9,12 @@ plugins {
 
 dependencies {
     implementation(project(":consensus"))
+    implementation(project(":client"))
     implementation(libs.ratis.client)
 
     testImplementation("org.junit.jupiter:junit-jupiter-params")
     "integrationTestImplementation"(project(":consensus"))
+    "integrationTestImplementation"(project(":client"))
     "integrationTestImplementation"(libs.ratis.client)
 }
 
@@ -29,4 +31,5 @@ tasks.named<Test>("integrationTest") {
     // Duration and seed can be overridden: -Pchaos.seconds=120 -Pchaos.seed=42
     providers.gradleProperty("chaos.seconds").orNull?.let { systemProperty("dsoc.chaos.seconds", it) }
     providers.gradleProperty("chaos.seed").orNull?.let { systemProperty("dsoc.chaos.seed", it) }
+    providers.gradleProperty("chaos.probe").orNull?.let { systemProperty("dsoc.chaos.probe", it) }
 }

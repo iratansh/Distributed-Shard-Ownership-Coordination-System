@@ -10,6 +10,7 @@ import dsoc.chaos.history.Op;
 import dsoc.chaos.linearizability.LinearizabilityChecker;
 import dsoc.chaos.nemesis.Nemesis;
 import dsoc.chaos.workload.RegisterWorkload;
+import dsoc.client.DsocClient;
 import dsoc.consensus.CoordinationMessages;
 import dsoc.protocol.statemachine.v1.StateDigest;
 import java.io.IOException;
@@ -29,8 +30,9 @@ import org.junit.jupiter.api.Timeout;
 
 /**
  * Randomized fault injection against three real {@code dsoc-node} processes in Docker (ROADMAP M5
- * exit criterion): crashes, pauses, partitions and a degraded network during a concurrent register
- * workload. The recorded history must be linearizable, and all replicas must converge.
+ * and M6 exit criteria): crashes, pauses, partitions and a degraded network during a concurrent
+ * register workload through the client API. The recorded history must be linearizable (which
+ * includes: no retried command applied twice), and all replicas must converge.
  *
  * <p>Needs Docker; skipped if it is not available. Run longer with {@code -Pchaos.seconds=N}, and
  * replay a fault schedule with {@code -Pchaos.seed=S} (timing still varies between runs). Each run
@@ -60,7 +62,8 @@ class ChaosIntegrationTest {
                 }
                 final RaftClient client = cluster.client();
                 cluster.awaitLeader(60);
-                final RegisterWorkload workload = new RegisterWorkload(CLIENTS, KEYS, cluster::client);
+                final RegisterWorkload workload =
+                        new RegisterWorkload(CLIENTS, KEYS, () -> cluster.dsocClient(DsocClient.Options.DEFAULTS));
                 final Nemesis nemesis = new Nemesis(cluster, seed);
 
                 workload.start(seed);
@@ -76,7 +79,7 @@ class ChaosIntegrationTest {
                 }
                 Thread.sleep(5_000); // The workload keeps running against the healed cluster.
                 workload.stop();
-                workload.finalReads(cluster.client());
+                workload.finalReads();
 
                 final History history = workload.history();
                 history.writeTo(workDir.resolve("history.txt"));
@@ -179,9 +182,22 @@ class ChaosIntegrationTest {
                 // Not caught up yet.
             }
             if (System.nanoTime() > deadline) {
-                throw new AssertionError("node " + id + " did not apply index " + minIndex);
+                throw new AssertionError("node " + id + " did not apply index " + minIndex + " within 60 s; it is at "
+                        + appliedIndex(client, id) + " (a follower that stopped catching up)");
             }
             Thread.sleep(200);
+        }
+    }
+
+    /** The node's last applied command index, or a description of why it could not be read. */
+    private static String appliedIndex(RaftClient client, long id) {
+        try {
+            final RaftClientReply reply = client.io().sendStaleRead(CoordinationMessages.digest(), 0, DockerCluster.peerId(id));
+            return reply.isSuccess()
+                    ? Long.toString(CoordinationMessages.queryResult(reply.getMessage()).getStateDigest().getLastCommandIndex())
+                    : "unknown (" + reply.getException() + ")";
+        } catch (IOException e) {
+            return "unknown (" + e.getMessage() + ")";
         }
     }
 

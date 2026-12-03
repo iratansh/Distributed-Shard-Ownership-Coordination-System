@@ -1,7 +1,10 @@
 package dsoc.chaos.cluster;
 
+import dsoc.client.DsocClient;
 import dsoc.consensus.ClusterGroup;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -12,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -53,6 +57,7 @@ public final class DockerCluster implements AutoCloseable {
 
     public static final String IMAGE = "dsoc-dev:latest";
     private static final int PEER_PORT = 7001;
+    private static final int CLIENT_PORT = 7002;
     private static final String NODE_MAIN = "dsoc.node.Main";
 
     private final Path workDir;
@@ -61,6 +66,8 @@ public final class DockerCluster implements AutoCloseable {
     private final String network;
     private final Map<Long, String> ips = new HashMap<>();
     private final Map<Long, Integer> hostPorts = new HashMap<>();
+    private final Map<Long, InetSocketAddress> clientAddresses = new TreeMap<>();
+    private String clusterId;
     private final RaftGroup clientGroup;
     private final List<RaftClient> clients = new ArrayList<>();
     private RaftClient probe;
@@ -98,7 +105,7 @@ public final class DockerCluster implements AutoCloseable {
                 sourceDir.resolve("deployment/docker").toString());
         Docker.check(60, "network", "create", network);
 
-        final String clusterId = "chaos-" + UUID.randomUUID();
+        clusterId = "chaos-" + UUID.randomUUID();
         final StringBuilder members = new StringBuilder();
         for (long id = 1; id <= size; id++) {
             members.append("member = ").append(id).append('@').append(host(id)).append(':').append(PEER_PORT).append('\n');
@@ -108,7 +115,7 @@ public final class DockerCluster implements AutoCloseable {
             final String config = "node_id = " + id + "\n"
                     + "cluster_id = " + clusterId + "\n"
                     + "peer_listen = 0.0.0.0:" + PEER_PORT + "\n"
-                    + "client_listen = 0.0.0.0:" + (PEER_PORT + 1) + "\n"
+                    + "client_listen = 0.0.0.0:" + CLIENT_PORT + "\n"
                     + "data_dir = /data/" + host(id) + "\n"
                     + "log_level = info\n"
                     + "snapshot_threshold = " + snapshotThreshold + "\n"
@@ -122,12 +129,17 @@ public final class DockerCluster implements AutoCloseable {
                     "--network-alias", host(id),
                     "--cap-add", "NET_ADMIN",
                     "-p", "127.0.0.1::" + PEER_PORT,
+                    "-p", "127.0.0.1::" + CLIENT_PORT,
                     "-v", nodeInstall.toAbsolutePath() + ":/opt/dsoc:ro",
                     "-v", this.workDir + ":/work",
                     IMAGE, "sleep", "infinity");
             ips.put(id, Docker.check(30, "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", container(id)));
             final String mapping = Docker.check(30, "port", container(id), PEER_PORT + "/tcp").lines().findFirst().orElseThrow();
             hostPorts.put(id, Integer.parseInt(mapping.substring(mapping.lastIndexOf(':') + 1)));
+            final String clientMapping = Docker.check(30, "port", container(id), CLIENT_PORT + "/tcp").lines().findFirst().orElseThrow();
+            clientAddresses.put(id, new InetSocketAddress(
+                    InetAddress.getByAddress(new byte[] {127, 0, 0, 1}),
+                    Integer.parseInt(clientMapping.substring(clientMapping.lastIndexOf(':') + 1))));
             clientPeers.add(RaftPeer.newBuilder()
                     .setId(ClusterGroup.peerId(id))
                     .setAddress("127.0.0.1:" + hostPorts.get(id))
@@ -215,8 +227,14 @@ public final class DockerCluster implements AutoCloseable {
         }
     }
 
+    /** A client of the cluster's client API (ROADMAP M6), through the published client ports. Thread-safe. */
+    public DsocClient dsocClient(DsocClient.Options options) {
+        return new DsocClient(clusterId, clientAddresses, options);
+    }
+
     /**
-     * A client for the whole group. Each attempt times out after 2 s and is retried up to 15 times
+     * A Ratis client for the whole group, bypassing the client API (for digests and negative
+     * controls). Each attempt times out after 2 s and is retried up to 15 times
      * (Ratis reuses the call ID, so retries are deduplicated by its retry cache). Thread-safe.
      */
     public synchronized RaftClient client() {

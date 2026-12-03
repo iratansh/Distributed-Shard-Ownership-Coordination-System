@@ -87,6 +87,14 @@ public final class History {
             return complete(value, Op.Outcome.FAIL, currentRevision, System.nanoTime());
         }
 
+        /** The operation definitely did not take effect (for example, it was rejected): leave it out. */
+        public void discard() {
+            if (completed) {
+                throw new IllegalStateException("operation " + id + " already completed");
+            }
+            completed = true;
+        }
+
         /** The outcome is unknown: the operation may or may not take effect. */
         public Op unknown() {
             return complete(kind == Op.Kind.READ ? null : value, Op.Outcome.UNKNOWN, 0, Long.MAX_VALUE);
