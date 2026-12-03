@@ -36,6 +36,10 @@ final class NodeProcesses implements AutoCloseable {
     private int launches;
 
     NodeProcesses(Path dir, int size) throws IOException {
+        this(dir, size, 10_000);
+    }
+
+    NodeProcesses(Path dir, int size, long snapshotThreshold) throws IOException {
         this.dir = dir;
         this.size = size;
         final String clusterId = "it-" + UUID.randomUUID();
@@ -51,6 +55,7 @@ final class NodeProcesses implements AutoCloseable {
                     + "client_listen = 127.0.0.1:" + ports[size + id - 1] + "\n"
                     + "data_dir = " + dir.resolve("data" + id) + "\n"
                     + "log_level = info\n"
+                    + "snapshot_threshold = " + snapshotThreshold + "\n"
                     + members;
             Files.writeString(configPath(id), config);
         }
@@ -71,7 +76,7 @@ final class NodeProcesses implements AutoCloseable {
     }
 
     /** Launches node {@code nodeId}; its output goes to a log file in the test directory. */
-    Process start(long nodeId, boolean format) throws IOException {
+    synchronized Process start(long nodeId, boolean format) throws IOException {
         final String java = ProcessHandle.current().info().command().orElseThrow();
         final String classpath = System.getProperty("dsoc.node.classpath");
         if (classpath == null) {
@@ -93,18 +98,21 @@ final class NodeProcesses implements AutoCloseable {
         return process;
     }
 
-    Process process(long nodeId) {
+    synchronized Process process(long nodeId) {
         return processes.get(nodeId);
     }
 
     /** SIGKILL: no shutdown hook, no chance to flush or say goodbye. */
     void kill(long nodeId) throws InterruptedException {
-        final Process process = processes.remove(nodeId);
+        final Process process;
+        synchronized (this) {
+            process = processes.remove(nodeId);
+        }
         process.destroyForcibly();
         process.waitFor(10, TimeUnit.SECONDS);
     }
 
-    RaftClient client() throws ConfigException {
+    synchronized RaftClient client() throws ConfigException {
         final RaftClient client = RaftClient.newBuilder()
                 .setProperties(new RaftProperties())
                 .setRaftGroup(ClusterGroup.group(config(1)))
@@ -135,8 +143,13 @@ final class NodeProcesses implements AutoCloseable {
         }
     }
 
+    synchronized boolean isRunning(long nodeId) {
+        final Process process = processes.get(nodeId);
+        return process != null && process.isAlive();
+    }
+
     @Override
-    public void close() throws IOException {
+    public synchronized void close() throws IOException {
         for (final RaftClient client : clients) {
             client.close();
         }

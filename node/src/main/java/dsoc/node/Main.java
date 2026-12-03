@@ -105,11 +105,12 @@ public final class Main {
     private static void logConfiguration(Logger log, Path configPath, NodeConfig config) {
         log.info("loaded configuration from {}", configPath);
         log.info(
-                "cluster_id={} peer_listen={} client_listen={} data_dir={}",
+                "cluster_id={} peer_listen={} client_listen={} data_dir={} snapshot_threshold={}",
                 config.clusterId(),
                 config.peerListen(),
                 config.clientListen(),
-                config.dataDir());
+                config.dataDir(),
+                config.snapshotThreshold());
         for (final ClusterMember member : config.members()) {
             log.info(
                     "member id={} peer_address={}{}",

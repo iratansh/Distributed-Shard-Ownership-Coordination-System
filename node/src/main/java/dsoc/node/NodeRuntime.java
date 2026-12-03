@@ -2,7 +2,7 @@ package dsoc.node;
 
 import dsoc.consensus.ConsensusOptions;
 import dsoc.consensus.ConsensusServer;
-import dsoc.consensus.CounterStateMachine;
+import dsoc.consensus.CoordinationStateMachine;
 import dsoc.core.config.NodeConfig;
 import dsoc.core.logging.Logger;
 import java.io.IOException;
@@ -45,8 +45,8 @@ final class NodeRuntime implements AutoCloseable {
         log.info("state {}", State.STARTING);
         final ConsensusServer consensus = ConsensusServer.start(
                 config,
-                ConsensusOptions.DEFAULTS,
-                new CounterStateMachine(log.child("statemachine")),
+                ConsensusOptions.DEFAULTS.withSnapshotThreshold(config.snapshotThreshold()),
+                new CoordinationStateMachine(log.child("statemachine")),
                 format,
                 log.child("consensus"));
         final NodeRuntime runtime = new NodeRuntime(log, consensus);
