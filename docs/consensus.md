@@ -1,8 +1,8 @@
 # Consensus and the replicated state machine
 
-Status: **partially implemented** (ROADMAP M3–M4). Each `dsoc-node` runs a member of the cluster's Raft group using [Apache Ratis](https://ratis.apache.org) 3.3.1 ([ADR-0005](decisions/0005-consensus-apache-ratis.md)). The project does not implement Raft itself.
+Status: **partially implemented** (ROADMAP M3–M7). Each `dsoc-node` runs a member of the cluster's Raft group using [Apache Ratis](https://ratis.apache.org) 3.3.1 ([ADR-0005](decisions/0005-consensus-apache-ratis.md)). The project does not implement Raft itself.
 
-The replicated state machine holds linearizable **registers** with durable, checksummed snapshots ([ADR-0007](decisions/0007-replicated-state-machine.md)). Leases, fencing and ownership (M7) will be added to it.
+The replicated state machine holds linearizable **registers**, client **sessions** (ADR-0009) and ownership **leases** with fencing tokens (ADR-0010), with durable, checksummed snapshots ([ADR-0007](decisions/0007-replicated-state-machine.md)).
 
 Code lives in the `consensus` module (package `dsoc.consensus`). Message schemas live in the `protocol` module.
 
@@ -46,6 +46,8 @@ A failed **snapshot** does not stop the member: Ratis logs `Failed to take snaps
 | `RegisterRead(key)` | query | `RegisterValue{found, value, revision}` |
 | `StateDigest` | query | SHA-256 of the canonical state, register and session counts, last command index |
 | `OpenSession(timeout_ms)` | command | `SessionOpened{session_id}`; the ID is the command's log index (M6) |
+| `AcquireLease`, `RenewLease`, `ReleaseLease`, `ExpireLease` | command | `Lease{token, renewed_at, …}`, `LeaseEnded{ended}`, or `LEASE_HELD` / `LEASE_NOT_HELD` (M7) |
+| `GetOwner(resource)` | query | `Owner{held, lease}` |
 | `KeepAlive`, `CloseSession` | command, in a session | `SessionAck` |
 
 Any register command may carry a session reference `(session_id, sequence)`, and every command may carry the submitting node's wall-clock time (`submit_time_ms`); see Sessions below.
@@ -71,7 +73,11 @@ Sessions, their recorded results and the cluster time are in the snapshot. At mo
 
 `CoordinationState` has no clocks, randomness, I/O, threads or Ratis types. Given the same `(index, command)` sequence, every instance returns the same results and reaches byte-identical state.
 
-Snapshots list registers sorted by key, so equal states encode identically. Time-dependent commands (leases, M7) will carry leader-stamped time inside the command.
+Snapshots list registers, sessions and leases in sorted order, so equal states encode identically. Time enters only as values inside commands: the submitting node's wall-clock stamp (used for session expiry), and the leader's decision to expire a lease (an `ExpireLease` command), never a replica's own clock.
+
+## Leases
+
+Lease commands (`AcquireLease`, `RenewLease`, `ReleaseLease`, `ExpireLease`, and the `GetOwner` query) are described in [lease-design.md](lease-design.md). The state never expires a lease by itself. `LeaseKeeper`, inside `CoordinationStateMachine`, runs only on the leader: it times every lease with `System.nanoTime()` from when the leader applied its grant or last renewal, and commits `ExpireLease(token, renewed_at)` when the time is up; a stale expiry has no effect. On `notifyLeaderReady` it restarts every timer at full duration, because a new leader cannot know when its predecessor last saw a renewal. Expiry commands are submitted through the member's own Raft server.
 
 ## Snapshots
 
@@ -183,7 +189,7 @@ All suites passed 5 consecutive runs on macOS (JDK 25), and on Linux (Ubuntu 24.
 
 - **Exactly-once needs a session.** Commands sent without a session (only tests do this, through Ratis's client) rely on Ratis's retry cache, which a restart loses.
 - **A follower that stopped catching up** was seen once in the M6 chaos runs: after two isolations, the leader's record of the follower's log ran ahead of the follower's actual log, and the leader kept sending heartbeats the follower rejected (`INCONSISTENCY`), indefinitely. The cluster stayed available on the other two nodes and every history was linearizable, but one more failure would have stopped progress. It looks like a Ratis log-appender bug in the same family as [RATIS-2523](https://issues.apache.org/jira/browse/RATIS-2523) (open, no fixed release). Not reproduced on purpose yet; see [failure-testing.md](failure-testing.md).
-- **No lease, fencing or ownership commands yet** (M7).
+- **Leases outlive their duration after a leader change** by up to one more duration (the new leader waits them out).
 - **Rolling upgrades are unsupported.** A command kind unknown to an older replica is rejected there and accepted on newer ones, so mixed versions would diverge. New kinds need a committed cluster-version gate first (ADR-0007).
 - **Recovery from a dead member needs a supervisor.** The node exits with status 70 when its member stops on its own (see [Member failure](#member-failure)), but nothing restarts it until deployment adds a supervisor (M11).
 - **A failing snapshot is only logged.** The member keeps running but its log is not purged; no alert yet.

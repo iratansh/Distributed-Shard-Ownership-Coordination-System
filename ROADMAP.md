@@ -115,15 +115,17 @@ Since ADR-0005 this layer carries the **client API** (served since M6); peer-to-
 
 ## M7: Leases and fencing
 
-- [ ] Replicated ownership state machine: `AcquireLease`, `RenewLease`, `ReleaseLease`, `GetOwner`.
-- [ ] Fencing tokens (D4) returned by the client API.
-- [ ] Lease expiry decided on the leader using a monotonic clock and committed as a log entry; clients are told a shorter duration (server duration minus safety margin).
-- [ ] New-leader behaviour: wait out the maximum outstanding lease before re-granting.
-- [ ] `WatchOwnership`.
-- [ ] Sample downstream resource that rejects stale fencing tokens.
-- [ ] Document clock, drift, and process-pause assumptions.
+- [x] Replicated ownership state machine: `AcquireLease`, `RenewLease`, `ReleaseLease`, `GetOwner` (linearizable), plus the leader-only `ExpireLease` ([ADR-0010](docs/decisions/0010-leases-and-fencing.md), [docs/lease-design.md](docs/lease-design.md)).
+- [x] Fencing tokens (D4: the grant's log index) returned by the client API; renewals keep the token.
+- [x] Lease expiry decided on the leader with a monotonic clock (`LeaseKeeper`) and committed as `ExpireLease(token, renewed_at)`, which has no effect if the lease was renewed or re-granted since. Clients are told `valid_for_ms` = duration − (2 % + 100 ms), counted from their send time.
+- [x] New-leader behaviour: every lease's timer restarts at full duration when a leader becomes ready.
+- [x] `WatchOwnership`: current owner, then every applied change with its log index, refreshed every 2 s; `OwnershipWatcher` in the client library reconnects and drops older events.
+- [x] Sample downstream resource: `FencingGuard` in the client library (admit and record the token atomically).
+- [x] Clock, drift and process-pause assumptions documented (docs/lease-design.md).
 
-**Exit criteria:** partition and pause tests never produce two owners with valid tokens accepted by the downstream resource.
+**Exit criteria:** partition and pause tests never produce two owners with valid tokens accepted by the downstream resource. ✔ (`LeaseChaosIntegrationTest`: four holders competing for a fenced resource, pausing past their leases, under leader kills, pauses and isolations. In 4 runs of 60 s, 11–12 faults each, 24–38 grants and 21–29 holder pauses: no overlapping validity windows, and the resource never accepted a stale token after a newer one; it rejected 14–23 stale writes per run. A negative control with holders that over-trust their leases by 2 s is caught. In-process tests show a new leader waits a full duration after taking over.)
+
+- [ ] Follow-up: inject clock-rate drift (the 2 % margin is an assumption, not yet tested), and run holders in separate processes and containers so they can be paused and partitioned like nodes.
 
 ## M8: Sharding
 

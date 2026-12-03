@@ -20,6 +20,19 @@ Commands (anything that changes state) must reach the leader. A follower answers
 | `Read(key)` | query | Linearizable (Ratis ReadIndex, on the leader or a follower). Returns value and revision, or not found. | Retry; reads have no effect. |
 | `KeepAlive` | command, in a session | Extends the session's idle timeout. At most once per `(session, sequence)`. | Retry. |
 | `CloseSession` | command, in a session | Ends the session; its recorded result is discarded. | `UNKNOWN_SESSION` on a retry means it is closed. |
+| `AcquireLease(resource, owner, duration)` | command, in a session | Linearizable. Grants the lease if the resource is free; the fencing token is the grant's log index, higher than every earlier grant's. Otherwise reports the holder. Returns `valid_for_ms`: act as owner only until your send time plus this. At most once per `(session, sequence)`: a retry returns the same grant. | As `Write`. |
+| `RenewLease(resource, token)` | command, in a session | Linearizable. Extends the lease if `token` still holds it (same token, new `valid_for_ms` from this request's send time); otherwise reports it lost. | As `Write`. |
+| `ReleaseLease(resource, token)` | command, in a session | Linearizable. Ends the lease if `token` still holds it. | As `Write`. |
+| `GetOwner(resource)` | query | Linearizable. The current holder and token, or free. A lease is held until its expiry commits, at least one duration after its last renewal. | Retry. |
+| `WatchOwnership(resource)` | stream | **Not linearizable.** The current owner, then every change one node applies, each with the log index it reflects; may lag, may skip intermediate owners. The node re-sends the current state every 2 s. For reacting, never as proof of ownership. | Reconnect (to any node) and watch again; drop events older than ones already seen. |
+
+### Leases and fencing
+
+Leases are decided by the leader's monotonic clock, not by timestamps; see [lease-design.md](lease-design.md) for the timing argument and every clock and pause assumption ([ADR-0010](decisions/0010-leases-and-fencing.md)). In short:
+
+- The cluster expires a lease no earlier than one duration after it applied the last grant or renewal, and a new leader waits a full duration after taking over.
+- A holder may act until its request's **send time** plus `valid_for_ms` = duration − (2 % + 100 ms), on its own monotonic clock. `DsocClient` measures from the first attempt of a retried request.
+- A holder can still pause past its window. Every resource it changes must reject tokens lower than one it has seen (`FencingGuard` in the client library).
 
 ### Revisions
 
@@ -48,13 +61,13 @@ A register's revision is the Raft log index of its last write. Revisions are str
 | `UNAVAILABLE` | No answer in time (election, lost quorum, overload). | Possibly: retry with the same sequence. |
 | `UNKNOWN_SESSION` | Session expired, closed or never opened. | Not this attempt. |
 | `STALE_SEQUENCE` | Sequence below the session's last. | No. |
-| `INVALID_ARGUMENT` | Empty or too-long key (256 bytes), too-large value (64 KiB), missing session, bad timeout. | No. |
-| `RESOURCE_EXHAUSTED` | Too many sessions (100,000) or requests in flight on the connection (1,024). | No. |
+| `INVALID_ARGUMENT` | Empty or too-long key, resource or owner (256 bytes), too-large value (64 KiB), missing session, bad session timeout or lease duration (1 s to 10 min). | No. |
+| `RESOURCE_EXHAUSTED` | Too many sessions (100,000), leases (100,000), requests in flight on the connection (1,024) or watches on it (1,024). | No. |
 | `BAD_REQUEST` | Malformed request. | No. |
 | `WRONG_CLUSTER`, `UNSUPPORTED_VERSION` | Handshake failures. | — |
 
 ## Limits
 
-- Keys: 1–256 bytes of UTF-8. Values: up to 64 KiB. Frames from clients: up to 1 MiB.
+- Keys, resources and owner names: 1–256 bytes of UTF-8. Values: up to 64 KiB. Lease durations: 1 s to 10 min. Frames from clients: up to 1 MiB.
 - One outstanding command per session (the Java client enforces this); use several clients for concurrency.
 - No authentication or encryption.

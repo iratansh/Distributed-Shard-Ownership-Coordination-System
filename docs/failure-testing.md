@@ -11,6 +11,9 @@ How the system is tested under faults (ROADMAP M5). Design and alternatives: [AD
 | `ConsensusServerIntegrationTest` | Ratis servers in one JVM | stop/restart, lagging follower, a member that fails while applying | convergence, snapshot install, member-failure detection |
 | `NodeProcessIntegrationTest` | `dsoc-node` processes on the host | SIGKILL of random nodes (leaders included) during writes, SIGTERM | identical digests, every acknowledged write readable |
 | `ClientApiIntegrationTest` (node) | `dsoc-node` processes on the host | leader kill, full-cluster restart with snapshots | an identical retried command is never applied twice (M6) |
+| `LeaseIntegrationTest` (consensus) | Ratis servers in one JVM | leader stop during a lease | expiry no earlier than the duration; only the leader times leases; a new leader waits a full duration |
+| `LeaseApiIntegrationTest` (node) | `dsoc-node` processes on the host | SIGKILL of the leader | lease API, tokens, watches; a lease survives a leader crash and is waited out |
+| `LeaseChaosIntegrationTest` | `dsoc-node` processes in Docker containers | the chaos faults below, plus lease holders that pause past their leases | no two holders' validity windows overlap; the fenced resource never accepts a stale token after a newer one (M7) |
 | `ChaosIntegrationTest` | `dsoc-node` processes in Docker containers | SIGKILL, SIGSTOP pauses, partitions, delay and loss | **linearizability** of the recorded history (through the client API since M6), identical digests, no node died |
 | `LinearizabilityCheckerTest` (chaos, unit) | in-process | — | the checker itself (see below) |
 
@@ -61,11 +64,13 @@ A checker that accepts everything would make every test pass. So:
 - on 20,000 small random histories, the checker must agree with an exhaustive search using an independently written model;
 - the **negative control** (`detectsStaleReadsFromAnIsolatedNode`) produces a real anomaly from the real cluster (a stale read from an isolated node) and the checker must reject it.
 
+The lease checker (`LeaseChecker`) has unit tests for each rule, and its own negative control (`detectsHoldersThatOvertrustTheirLeases`): holders that trust their leases 2 s longer than the cluster said must produce overlapping windows, and do.
+
 ## Not yet covered
 
 - Several faults at once, losing a majority, and clusters larger than three nodes.
 - Partitions between clients and nodes; client crashes.
-- Clock faults (skew, jumps). Not needed until time enters the state machine with leases (M7).
+- Clock faults (rate drift, wall-clock jumps). Leases depend only on monotonic clocks advancing at similar rates (ADR-0010); drift is not injected, so the 2 % margin is untested.
 - Disk faults and power loss. SIGKILL leaves the page cache intact, so `fsync` durability is not exercised by any test (see [consensus.md](consensus.md)).
 - Client-side faults: the client library itself is not crashed or paused mid-command.
 - Determinism: the seed fixes the fault schedule but not timing, so a failing run cannot be replayed exactly.
