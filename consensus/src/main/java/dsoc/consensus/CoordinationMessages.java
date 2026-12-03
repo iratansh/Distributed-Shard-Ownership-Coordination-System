@@ -3,13 +3,17 @@ package dsoc.consensus;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.MessageLite;
+import dsoc.protocol.statemachine.v1.AcquireLease;
 import dsoc.protocol.statemachine.v1.Command;
+import dsoc.protocol.statemachine.v1.GetOwner;
 import dsoc.protocol.statemachine.v1.CommandResult;
 import dsoc.protocol.statemachine.v1.Query;
 import dsoc.protocol.statemachine.v1.QueryResult;
 import dsoc.protocol.statemachine.v1.RegisterCompareAndSet;
 import dsoc.protocol.statemachine.v1.RegisterRead;
 import dsoc.protocol.statemachine.v1.RegisterWrite;
+import dsoc.protocol.statemachine.v1.ReleaseLease;
+import dsoc.protocol.statemachine.v1.RenewLease;
 import dsoc.protocol.statemachine.v1.StateDigestRequest;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
@@ -40,6 +44,28 @@ public final class CoordinationMessages {
                         .setExpectedRevision(expectedRevision)
                         .setValue(value))
                 .build());
+    }
+
+    public static Message acquireLease(String resource, String owner, long durationMs) {
+        return toMessage(Command.newBuilder()
+                .setAcquireLease(AcquireLease.newBuilder().setResource(resource).setOwner(owner).setDurationMs(durationMs))
+                .build());
+    }
+
+    public static Message renewLease(String resource, long token) {
+        return toMessage(Command.newBuilder()
+                .setRenewLease(RenewLease.newBuilder().setResource(resource).setToken(token))
+                .build());
+    }
+
+    public static Message releaseLease(String resource, long token) {
+        return toMessage(Command.newBuilder()
+                .setReleaseLease(ReleaseLease.newBuilder().setResource(resource).setToken(token))
+                .build());
+    }
+
+    public static Message getOwner(String resource) {
+        return toMessage(Query.newBuilder().setGetOwner(GetOwner.newBuilder().setResource(resource)).build());
     }
 
     public static Message read(String key) {

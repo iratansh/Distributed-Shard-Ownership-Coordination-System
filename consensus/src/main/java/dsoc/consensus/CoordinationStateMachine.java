@@ -3,17 +3,25 @@ package dsoc.consensus;
 import dsoc.consensus.snapshot.SnapshotFile;
 import dsoc.consensus.state.CoordinationState;
 import dsoc.core.logging.Logger;
+import dsoc.protocol.statemachine.v1.Command;
 import dsoc.protocol.statemachine.v1.CommandResult;
+import dsoc.protocol.statemachine.v1.Lease;
 import dsoc.protocol.statemachine.v1.QueryResult;
 import dsoc.protocol.statemachine.v1.StateSnapshot;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import org.apache.ratis.proto.RaftProtos.LogEntryProto;
+import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
+import org.apache.ratis.protocol.RaftClientRequest;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftGroupMemberId;
 import org.apache.ratis.protocol.RaftPeerId;
@@ -47,17 +55,43 @@ import org.apache.ratis.util.LifeCycle;
  * {@link #pause} (called before a snapshot from the leader replaces the local files), and
  * {@code RUNNING} again after {@link #reinitialize}. Without this, Ratis's apply thread fails its
  * precondition after an install and the member shuts down.
+ *
+ * <p>Leases: while this member is the leader, a {@link LeaseKeeper} times every lease and submits
+ * {@code ExpireLease} commands through this member's Raft server (ADR-0010). After applying a
+ * lease command, the state machine tells the keeper the resource's current lease.
  */
 public final class CoordinationStateMachine extends BaseStateMachine {
+
+    /** Told about every lease change this replica applies, in log order, on Ratis's apply thread. */
+    @FunctionalInterface
+    public interface LeaseListener {
+        /** The lease on {@code resource} is now {@code lease} (empty: free), as of log {@code index}. */
+        void leaseChanged(String resource, Optional<Lease> lease, long index);
+    }
+
+    /**
+     * A resource's lease as this replica has applied it (not linearizable).
+     *
+     * @param lease the lease, or empty if free
+     * @param asOfIndex the last log index this replica had applied
+     */
+    public record LocalOwner(Optional<Lease> lease, long asOfIndex) {}
 
     private final SimpleStateMachineStorage storage = new SimpleStateMachineStorage();
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
     private final Logger log;
     private final AtomicLong snapshotsInstalled = new AtomicLong();
+    private final LeaseKeeper leaseKeeper;
+    // Expiry commands use their own client ID and call IDs, so Ratis never deduplicates them.
+    private final ClientId clientId = ClientId.randomId();
+    private final AtomicLong callIds = new AtomicLong();
     private CoordinationState state = new CoordinationState(); // Guarded by lock.
+    private volatile RaftServer server;
+    private volatile LeaseListener leaseListener = (resource, lease, index) -> {};
 
     public CoordinationStateMachine(Logger log) {
         this.log = log;
+        this.leaseKeeper = new LeaseKeeper(this::submitInternal, log.child("leases"));
     }
 
     @Override
@@ -69,6 +103,7 @@ public final class CoordinationStateMachine extends BaseStateMachine {
     public void initialize(RaftServer server, RaftGroupId groupId, RaftStorage raftStorage) throws IOException {
         getLifeCycle().startAndTransition(() -> {
             super.initialize(server, groupId, raftStorage);
+            this.server = server;
             storage.init(raftStorage);
             final File snapshotDir = raftStorage.getStorageDir().getStateMachineDir();
             final int removed = SnapshotFile.deleteTemporaryFiles(snapshotDir.toPath());
@@ -102,13 +137,23 @@ public final class CoordinationStateMachine extends BaseStateMachine {
     public CompletableFuture<Message> applyTransaction(TransactionContext transaction) {
         final LogEntryProto entry = transaction.getLogEntry();
         final CommandResult result;
+        final String leaseResource;
+        final Optional<Lease> lease;
         lock.writeLock().lock();
         try {
             result = state.apply(
                     entry.getIndex(), entry.getStateMachineLogEntry().getLogData().asReadOnlyByteBuffer());
             updateLastAppliedTermIndex(entry.getTerm(), entry.getIndex());
+            leaseResource = result.hasLease() ? result.getLease().getResource()
+                    : result.hasLeaseEnded() ? result.getLeaseEnded().getResource()
+                    : null;
+            lease = leaseResource == null ? Optional.empty() : state.lease(leaseResource);
         } finally {
             lock.writeLock().unlock();
+        }
+        if (leaseResource != null) {
+            leaseKeeper.leaseChanged(leaseResource, lease);
+            leaseListener.leaseChanged(leaseResource, lease, entry.getIndex());
         }
         return CompletableFuture.completedFuture(toMessage(result.toByteArray()));
     }
@@ -149,6 +194,87 @@ public final class CoordinationStateMachine extends BaseStateMachine {
     @Override
     public void notifyLeaderChanged(RaftGroupMemberId groupMemberId, RaftPeerId newLeaderId) {
         log.info("leader is now node {}", newLeaderId);
+        if (!groupMemberId.getPeerId().equals(newLeaderId)) {
+            leaseKeeper.lostLeadership();
+        }
+    }
+
+    /** This member is now the leader and has committed an entry in its term. */
+    @Override
+    public void notifyLeaderReady() {
+        leaseKeeper.becameLeader(this::leases);
+    }
+
+    @Override
+    public void notifyNotLeader(Collection<TransactionContext> pendingEntries) {
+        leaseKeeper.lostLeadership();
+    }
+
+    @Override
+    public void close() throws IOException {
+        leaseKeeper.close();
+        super.close();
+    }
+
+    /** Sets the listener for applied lease changes (replacing any previous one). */
+    public void setLeaseListener(LeaseListener listener) {
+        this.leaseListener = listener;
+    }
+
+    /** The lease on {@code resource} and the applied index, read together. */
+    public LocalOwner localOwner(String resource) {
+        lock.readLock().lock();
+        try {
+            final TermIndex applied = getLastAppliedTermIndex();
+            return new LocalOwner(state.lease(resource), applied == null ? 0 : Math.max(0, applied.getIndex()));
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** Every held lease, as applied on this replica. */
+    public List<Lease> leases() {
+        lock.readLock().lock();
+        try {
+            return state.leases();
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** How many leases this member's keeper is timing (0 unless it is the leader). For tests. */
+    public CompletableFuture<Integer> timedLeases() {
+        return leaseKeeper.timedLeases();
+    }
+
+    /** Submits a command through this member's Raft server; completes with its applied result. */
+    private CompletableFuture<CommandResult> submitInternal(Command command) {
+        final RaftServer raft = server;
+        if (raft == null) {
+            return CompletableFuture.failedFuture(new IllegalStateException("not initialized"));
+        }
+        final RaftClientRequest request = RaftClientRequest.newBuilder()
+                .setClientId(clientId)
+                .setServerId(raft.getId())
+                .setGroupId(getGroupId())
+                .setCallId(callIds.incrementAndGet())
+                .setMessage(toMessage(command.toByteArray()))
+                .setType(RaftClientRequest.writeRequestType())
+                .build();
+        try {
+            return raft.submitClientRequestAsync(request).thenApply(reply -> {
+                if (!reply.isSuccess()) {
+                    throw new CompletionException(reply.getException());
+                }
+                try {
+                    return CommandResult.parseFrom(reply.getMessage().getContent().asReadOnlyByteBuffer());
+                } catch (IOException e) {
+                    throw new CompletionException(e);
+                }
+            });
+        } catch (IOException | RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     /** Log index of the last command this replica applied (0 if none). For tests and diagnostics. */
