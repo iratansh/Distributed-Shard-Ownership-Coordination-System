@@ -28,11 +28,13 @@ final class NodeRuntime implements AutoCloseable {
 
     private final Logger log;
     private final ConsensusServer consensus;
+    private final ClientService clients;
     private State state;
 
-    private NodeRuntime(Logger log, ConsensusServer consensus) {
+    private NodeRuntime(Logger log, ConsensusServer consensus, ClientService clients) {
         this.log = log;
         this.consensus = consensus;
+        this.clients = clients;
         this.state = State.RUNNING;
     }
 
@@ -50,7 +52,18 @@ final class NodeRuntime implements AutoCloseable {
                 new CoordinationStateMachine(log.child("statemachine")),
                 format,
                 log.child("consensus"));
-        final NodeRuntime runtime = new NodeRuntime(log, consensus);
+        final ClientService clients;
+        try {
+            clients = ClientService.start(config, consensus, log.child("clients"));
+        } catch (IOException | RuntimeException e) {
+            try {
+                consensus.close();
+            } catch (IOException suppressed) {
+                e.addSuppressed(suppressed);
+            }
+            throw e;
+        }
+        final NodeRuntime runtime = new NodeRuntime(log, consensus, clients);
         log.info("state {}", State.RUNNING);
         return runtime;
     }
@@ -77,6 +90,7 @@ final class NodeRuntime implements AutoCloseable {
             state = State.STOPPING;
         }
         log.info("state {}", State.STOPPING);
+        clients.close();
         try {
             consensus.close();
         } catch (IOException | RuntimeException e) {

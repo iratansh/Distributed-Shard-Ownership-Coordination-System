@@ -1,0 +1,389 @@
+package dsoc.node;
+
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.MessageLite;
+import dsoc.consensus.ConsensusServer;
+import dsoc.consensus.state.CoordinationState;
+import dsoc.core.config.NodeConfig;
+import dsoc.core.logging.Logger;
+import dsoc.net.connection.CloseReason;
+import dsoc.net.connection.Connection;
+import dsoc.net.connection.ConnectionOptions;
+import dsoc.net.connection.SendResult;
+import dsoc.net.io.EventLoop;
+import dsoc.net.protocol.Frame;
+import dsoc.net.tcp.TcpListener;
+import dsoc.protocol.client.v1.AckResult;
+import dsoc.protocol.client.v1.CompareAndSetResult;
+import dsoc.protocol.client.v1.Error;
+import dsoc.protocol.client.v1.Hello;
+import dsoc.protocol.client.v1.HelloReply;
+import dsoc.protocol.client.v1.MessageType;
+import dsoc.protocol.client.v1.ReadResult;
+import dsoc.protocol.client.v1.Request;
+import dsoc.protocol.client.v1.Response;
+import dsoc.protocol.client.v1.SessionOpenedResult;
+import dsoc.protocol.client.v1.Welcome;
+import dsoc.protocol.client.v1.WriteResult;
+import dsoc.protocol.statemachine.v1.CloseSession;
+import dsoc.protocol.statemachine.v1.Command;
+import dsoc.protocol.statemachine.v1.CommandResult;
+import dsoc.protocol.statemachine.v1.KeepAlive;
+import dsoc.protocol.statemachine.v1.OpenSession;
+import dsoc.protocol.statemachine.v1.Query;
+import dsoc.protocol.statemachine.v1.QueryResult;
+import dsoc.protocol.statemachine.v1.RegisterCompareAndSet;
+import dsoc.protocol.statemachine.v1.RegisterRead;
+import dsoc.protocol.statemachine.v1.RegisterValue;
+import dsoc.protocol.statemachine.v1.RegisterWrite;
+import dsoc.protocol.statemachine.v1.Rejection;
+import dsoc.protocol.statemachine.v1.SessionRef;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.nio.channels.SocketChannel;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+import org.apache.ratis.protocol.Message;
+import org.apache.ratis.protocol.RaftClientReply;
+import org.apache.ratis.protocol.RaftPeer;
+import org.apache.ratis.protocol.exceptions.NotLeaderException;
+import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
+
+/**
+ * Serves the client protocol ({@code dsoc/client/v1/client.proto}, ADR-0009) on {@code
+ * client_listen}, over the M2 networking layer.
+ *
+ * <p>Each request is translated into a state-machine command (through the Raft log) or a
+ * linearizable read and submitted to this node's Raft member. Requests are not forwarded: if this
+ * node is not the leader, the response is {@code NOT_LEADER} with the leader's node ID, and the
+ * client reconnects there. Commands are stamped with this node's wall-clock time, which the state
+ * machine uses only to expire idle sessions.
+ *
+ * <p><b>Threading.</b> One event-loop thread owns the listener and every connection. Ratis
+ * completes requests on its own threads; completions are posted back to the loop, which sends the
+ * response if the connection is still open. Nothing on the loop thread blocks.
+ */
+final class ClientService implements AutoCloseable {
+
+    /** Protocol versions this node speaks. */
+    static final int PROTOCOL_VERSION = 1;
+    /** A request not answered by Ratis in this time gets {@code UNAVAILABLE}. */
+    static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(5);
+    /** Requests in flight per connection before new ones get {@code RESOURCE_EXHAUSTED}. */
+    static final int MAX_IN_FLIGHT = 1024;
+    static final long DEFAULT_SESSION_TIMEOUT_MS = 30_000;
+    private static final ConnectionOptions OPTIONS = ConnectionOptions.DEFAULTS
+            .withMaxFramePayload(1024 * 1024)
+            .withMaxOutboundBytes(16 * 1024 * 1024);
+
+    private final NodeConfig config;
+    private final ConsensusServer consensus;
+    private final Logger log;
+    private final EventLoop loop;
+    private final TcpListener listener;
+    private final IdentityHashMap<Connection, ClientConnection> connections = new IdentityHashMap<>(); // Loop thread.
+    private final Thread thread;
+
+    /** Per-connection state. Loop thread only. */
+    private static final class ClientConnection {
+        boolean welcomed;
+        int inFlight;
+    }
+
+    private ClientService(NodeConfig config, ConsensusServer consensus, Logger log, EventLoop loop) {
+        this.config = config;
+        this.consensus = consensus;
+        this.log = log;
+        this.loop = loop;
+        this.listener = new TcpListener(loop, log);
+        this.thread = Thread.ofPlatform().name("dsoc-client-loop").unstarted(loop::run);
+    }
+
+    /** Binds {@code client_listen} and starts serving. */
+    static ClientService start(NodeConfig config, ConsensusServer consensus, Logger log) throws IOException {
+        final EventLoop loop = new EventLoop(log.child("loop"));
+        final ClientService service = new ClientService(config, consensus, log, loop);
+        try {
+            // The loop is not running yet, so this thread may use loop-owned objects.
+            final InetSocketAddress address =
+                    new InetSocketAddress(config.clientListen().host(), config.clientListen().port());
+            service.listener.listen(address, service::onAccept);
+        } catch (IOException | RuntimeException e) {
+            loop.close();
+            throw e;
+        }
+        service.thread.start();
+        log.info("serving clients on {}", service.listener.localAddress().map(Object::toString).orElse("?"));
+        return service;
+    }
+
+    /** Stops listening, closes every connection and stops the loop thread. */
+    @Override
+    public void close() {
+        loop.post(() -> {
+            listener.close();
+            new ArrayList<>(connections.keySet()).forEach(Connection::close);
+            connections.clear();
+            loop.stop();
+        });
+        try {
+            thread.join(TimeUnit.SECONDS.toMillis(10));
+            loop.close();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException e) {
+            log.warn("error closing the client event loop: {}", e);
+        }
+    }
+
+    Optional<InetSocketAddress> address() {
+        return listener.localAddress();
+    }
+
+    // ------------------------------------------------------------ connections (loop thread)
+
+    private void onAccept(SocketChannel channel) {
+        final Connection connection = Connection.open(
+                loop, channel, OPTIONS, new Connection.Callbacks(this::onFrame, this::onClose), log);
+        if (connection.isOpen()) {
+            connections.put(connection, new ClientConnection());
+        }
+    }
+
+    private void onClose(Connection connection, CloseReason reason, Throwable cause) {
+        connections.remove(connection);
+    }
+
+    private void onFrame(Connection connection, Frame frame) {
+        final ClientConnection state = connections.get(connection);
+        if (state == null) {
+            return;
+        }
+        try {
+            if (!state.welcomed) {
+                handshake(connection, state, frame);
+            } else if (frame.type() == MessageType.REQUEST_VALUE) {
+                request(connection, state, Request.parseFrom(frame.payload()));
+            } else {
+                log.debug("closing {}: unexpected message type {}", connection.peer(), frame.type());
+                connection.close();
+            }
+        } catch (InvalidProtocolBufferException e) {
+            log.debug("closing {}: undecodable message: {}", connection.peer(), e.getMessage());
+            connection.close();
+        }
+    }
+
+    private void handshake(Connection connection, ClientConnection state, Frame frame)
+            throws InvalidProtocolBufferException {
+        if (frame.type() != MessageType.HELLO_VALUE) {
+            connection.close();
+            return;
+        }
+        final Hello hello = Hello.parseFrom(frame.payload());
+        final Error error;
+        if (hello.getProtocolVersion() != PROTOCOL_VERSION) {
+            error = error(Error.Code.UNSUPPORTED_VERSION, "this node speaks protocol version " + PROTOCOL_VERSION);
+        } else if (!hello.getClusterId().equals(config.clusterId())) {
+            error = error(Error.Code.WRONG_CLUSTER, "this node belongs to cluster " + config.clusterId());
+        } else {
+            error = null;
+        }
+        if (error != null) {
+            // The reply is small and normally written at once; close() discards anything still queued.
+            send(connection, MessageType.HELLO_REPLY, HelloReply.newBuilder().setError(error).build());
+            connection.close();
+            return;
+        }
+        state.welcomed = true;
+        send(connection, MessageType.HELLO_REPLY, HelloReply.newBuilder()
+                .setWelcome(Welcome.newBuilder().setProtocolVersion(PROTOCOL_VERSION).setNodeId(config.nodeId()))
+                .build());
+    }
+
+    private void request(Connection connection, ClientConnection state, Request request) {
+        if (state.inFlight >= MAX_IN_FLIGHT) {
+            respond(connection, request, failure(Error.Code.RESOURCE_EXHAUSTED, "too many requests in flight"));
+            return;
+        }
+        final CompletableFuture<Response.Builder> response;
+        try {
+            response = dispatch(request);
+        } catch (IllegalArgumentException e) {
+            respond(connection, request, failure(Error.Code.INVALID_ARGUMENT, e.getMessage()));
+            return;
+        }
+        state.inFlight++;
+        // The callback only posts to the loop and cannot fail, so the returned future is not needed.
+        var _ = response.orTimeout(REQUEST_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS).whenComplete((result, failure) -> {
+            final Response.Builder answer = failure == null
+                    ? result
+                    : failure(Error.Code.UNAVAILABLE, "no answer: " + failure.getClass().getSimpleName());
+            loop.post(() -> {
+                state.inFlight--;
+                if (connection.isOpen()) {
+                    respond(connection, request, answer);
+                }
+            });
+        });
+    }
+
+    private void respond(Connection connection, Request request, Response.Builder response) {
+        send(connection, MessageType.RESPONSE, response.setRequestId(request.getRequestId()).build());
+    }
+
+    private void send(Connection connection, MessageType type, MessageLite message) {
+        if (connection.send(type.getNumber(), message.toByteArray()) != SendResult.QUEUED) {
+            // A client that does not read its responses is disconnected.
+            connection.close();
+        }
+    }
+
+    // ------------------------------------------------------------------ requests (any thread)
+
+    /**
+     * Turns a request into a command or read, submits it, and maps the reply. Runs on the loop
+     * thread; the returned future completes on a Ratis thread.
+     *
+     * @throws IllegalArgumentException for requests that are invalid before reaching the log
+     */
+    private CompletableFuture<Response.Builder> dispatch(Request request) {
+        final long now = System.currentTimeMillis();
+        return switch (request.getOpCase()) {
+            case READ -> consensus
+                    .submit(message(Query.newBuilder()
+                            .setRegisterRead(RegisterRead.newBuilder().setKey(request.getRead().getKey()))
+                            .build()), true)
+                    .thenApply(ClientService::readResponse);
+            case OPEN_SESSION -> {
+                final long requested = request.getOpenSession().getTimeoutMs();
+                final long timeout = Math.clamp(requested == 0 ? DEFAULT_SESSION_TIMEOUT_MS : requested,
+                        CoordinationState.MIN_SESSION_TIMEOUT_MS, CoordinationState.MAX_SESSION_TIMEOUT_MS);
+                yield command(Command.newBuilder()
+                        .setOpenSession(OpenSession.newBuilder().setTimeoutMs(timeout))
+                        .setSubmitTimeMs(now));
+            }
+            case KEEP_ALIVE -> command(inSession(request, now).setKeepAlive(KeepAlive.getDefaultInstance()));
+            case CLOSE_SESSION -> command(inSession(request, now).setCloseSession(CloseSession.getDefaultInstance()));
+            case WRITE -> command(inSession(request, now).setRegisterWrite(RegisterWrite.newBuilder()
+                    .setKey(request.getWrite().getKey())
+                    .setValue(request.getWrite().getValue())));
+            case COMPARE_AND_SET -> command(inSession(request, now).setRegisterCompareAndSet(
+                    RegisterCompareAndSet.newBuilder()
+                            .setKey(request.getCompareAndSet().getKey())
+                            .setExpectedRevision(request.getCompareAndSet().getExpectedRevision())
+                            .setValue(request.getCompareAndSet().getValue())));
+            case OP_NOT_SET -> CompletableFuture.completedFuture(failure(Error.Code.BAD_REQUEST, "no operation"));
+        };
+    }
+
+    private static Command.Builder inSession(Request request, long now) {
+        if (request.getSessionId() == 0 || request.getSequence() == 0) {
+            throw new IllegalArgumentException("this operation needs a session ID and a sequence number");
+        }
+        return Command.newBuilder()
+                .setSession(SessionRef.newBuilder().setSessionId(request.getSessionId()).setSequence(request.getSequence()))
+                .setSubmitTimeMs(now);
+    }
+
+    private CompletableFuture<Response.Builder> command(Command.Builder command) {
+        final boolean compareAndSet = command.hasRegisterCompareAndSet();
+        return consensus.submit(message(command.build()), false).thenApply(reply -> commandResponse(reply, compareAndSet));
+    }
+
+    private static Message message(MessageLite message) {
+        return Message.valueOf(UnsafeByteOperations.unsafeWrap(message.toByteArray()));
+    }
+
+    private static Response.Builder commandResponse(RaftClientReply reply, boolean compareAndSet) {
+        if (!reply.isSuccess()) {
+            return replyFailure(reply);
+        }
+        final CommandResult result;
+        try {
+            result = CommandResult.parseFrom(reply.getMessage().getContent().asReadOnlyByteBuffer());
+        } catch (InvalidProtocolBufferException e) {
+            return failure(Error.Code.UNAVAILABLE, "undecodable state-machine result");
+        }
+        return switch (result.getKindCase()) {
+            case REGISTER_WRITTEN -> {
+                // The same state-machine result answers writes and successful compare-and-sets.
+                final long revision = result.getRegisterWritten().getRevision();
+                yield compareAndSet
+                        ? Response.newBuilder().setCompareAndSet(
+                                CompareAndSetResult.newBuilder().setSucceeded(true).setRevision(revision))
+                        : Response.newBuilder().setWrite(WriteResult.newBuilder().setRevision(revision));
+            }
+            case SESSION_OPENED -> Response.newBuilder().setSessionOpened(SessionOpenedResult.newBuilder()
+                    .setSessionId(result.getSessionOpened().getSessionId())
+                    .setTimeoutMs(result.getSessionOpened().getTimeoutMs()));
+            case SESSION_ACK -> Response.newBuilder().setAck(AckResult.getDefaultInstance());
+            case REJECTION -> rejection(result.getRejection());
+            case KIND_NOT_SET -> failure(Error.Code.UNAVAILABLE, "empty state-machine result");
+        };
+    }
+
+    private static Response.Builder readResponse(RaftClientReply reply) {
+        if (!reply.isSuccess()) {
+            return replyFailure(reply);
+        }
+        final QueryResult result;
+        try {
+            result = QueryResult.parseFrom(reply.getMessage().getContent().asReadOnlyByteBuffer());
+        } catch (InvalidProtocolBufferException e) {
+            return failure(Error.Code.UNAVAILABLE, "undecodable query result");
+        }
+        if (result.hasRejection()) {
+            return rejection(result.getRejection());
+        }
+        final RegisterValue value = result.getRegisterValue();
+        return Response.newBuilder().setRead(ReadResult.newBuilder()
+                .setFound(value.getFound())
+                .setValue(value.getValue())
+                .setRevision(value.getRevision()));
+    }
+
+    private static Response.Builder rejection(Rejection rejection) {
+        return switch (rejection.getCode()) {
+            case REVISION_MISMATCH -> Response.newBuilder().setCompareAndSet(
+                    CompareAndSetResult.newBuilder().setSucceeded(false).setRevision(rejection.getCurrentRevision()));
+            case UNKNOWN_SESSION -> failure(Error.Code.UNKNOWN_SESSION, rejection.getMessage());
+            case STALE_SEQUENCE -> failure(Error.Code.STALE_SEQUENCE, rejection.getMessage());
+            case INVALID_ARGUMENT -> failure(Error.Code.INVALID_ARGUMENT, rejection.getMessage());
+            case RESOURCE_EXHAUSTED -> failure(Error.Code.RESOURCE_EXHAUSTED, rejection.getMessage());
+            case MALFORMED, CODE_UNSPECIFIED, UNRECOGNIZED -> failure(Error.Code.BAD_REQUEST, rejection.getMessage());
+        };
+    }
+
+    /** Maps a Ratis failure: not the leader (with a hint), or unavailable for now. */
+    private static Response.Builder replyFailure(RaftClientReply reply) {
+        final NotLeaderException notLeader = reply.getNotLeaderException();
+        if (notLeader != null) {
+            final RaftPeer leader = notLeader.getSuggestedLeader();
+            final Response.Builder response = failure(Error.Code.NOT_LEADER, "not the leader");
+            if (leader != null) {
+                try {
+                    response.getErrorBuilder().setLeaderHint(Long.parseLong(leader.getId().toString()));
+                } catch (NumberFormatException e) {
+                    // Not one of our peer IDs: no hint.
+                }
+            }
+            return response;
+        }
+        final String why = reply.getException() == null ? "request failed" : reply.getException().getClass().getSimpleName();
+        return failure(Error.Code.UNAVAILABLE, why);
+    }
+
+    private static Response.Builder failure(Error.Code code, String message) {
+        return Response.newBuilder().setError(error(code, message));
+    }
+
+    private static Error error(Error.Code code, String message) {
+        return Error.newBuilder().setCode(code).setMessage(message == null ? "" : message).build();
+    }
+}

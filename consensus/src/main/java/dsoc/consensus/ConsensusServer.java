@@ -9,7 +9,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import org.apache.ratis.conf.RaftProperties;
+import org.apache.ratis.protocol.ClientId;
+import org.apache.ratis.protocol.Message;
+import org.apache.ratis.protocol.RaftClientReply;
+import org.apache.ratis.protocol.RaftClientRequest;
 import org.apache.ratis.protocol.RaftGroup;
 import org.apache.ratis.protocol.RaftGroupId;
 import org.apache.ratis.protocol.RaftPeerId;
@@ -49,6 +54,11 @@ public final class ConsensusServer implements AutoCloseable {
     private final RaftGroupId groupId;
     private final Logger log;
     private final CompletableFuture<String> stoppedUnexpectedly = new CompletableFuture<>();
+    // Requests submitted through submit() use one client ID and unique call IDs, so Ratis's retry
+    // cache never treats two of them as the same request; deduplication is done by client
+    // sessions in the state machine (ROADMAP M6).
+    private final ClientId clientId = ClientId.randomId();
+    private final AtomicLong callIds = new AtomicLong();
     private final ScheduledExecutorService watchdog;
     private volatile boolean closing;
 
@@ -135,6 +145,27 @@ public final class ConsensusServer implements AutoCloseable {
     /** Current role, term, leader and applied index of this member. */
     public DivisionInfo info() throws IOException {
         return server.getDivision(groupId).getInfo();
+    }
+
+    /**
+     * Submits a request to this node's member: a command, which goes through the Raft log, or a
+     * linearizable read (ReadIndex). If this member is not the leader, the reply carries a {@code
+     * NotLeaderException} with the leader it knows of. Thread-safe; never blocks.
+     */
+    public CompletableFuture<RaftClientReply> submit(Message message, boolean readOnly) {
+        final RaftClientRequest request = RaftClientRequest.newBuilder()
+                .setClientId(clientId)
+                .setServerId(server.getId())
+                .setGroupId(groupId)
+                .setCallId(callIds.incrementAndGet())
+                .setMessage(message)
+                .setType(readOnly ? RaftClientRequest.readRequestType() : RaftClientRequest.writeRequestType())
+                .build();
+        try {
+            return server.submitClientRequestAsync(request);
+        } catch (IOException | RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
     }
 
     /** First index still in this member's Raft log; entries before it were purged after a snapshot. */

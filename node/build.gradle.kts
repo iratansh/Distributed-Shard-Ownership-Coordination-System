@@ -7,9 +7,12 @@ plugins {
 dependencies {
     implementation(project(":core"))
     implementation(project(":consensus"))
+    implementation(project(":networking"))
 
     "integrationTestImplementation"(project(":core"))
     "integrationTestImplementation"(project(":consensus"))
+    "integrationTestImplementation"(project(":client"))
+    "integrationTestImplementation"(project(":networking"))
     "integrationTestImplementation"(libs.ratis.client)
 }
 
