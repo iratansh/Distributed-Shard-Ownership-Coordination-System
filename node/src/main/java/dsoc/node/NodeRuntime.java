@@ -46,15 +46,16 @@ final class NodeRuntime implements AutoCloseable {
      */
     static NodeRuntime start(NodeConfig config, boolean format, Logger log) throws IOException {
         log.info("state {}", State.STARTING);
+        final CoordinationStateMachine stateMachine = new CoordinationStateMachine(log.child("statemachine"));
         final ConsensusServer consensus = ConsensusServer.start(
                 config,
                 ConsensusOptions.DEFAULTS.withSnapshotThreshold(config.snapshotThreshold()),
-                new CoordinationStateMachine(log.child("statemachine")),
+                stateMachine,
                 format,
                 log.child("consensus"));
         final ClientService clients;
         try {
-            clients = ClientService.start(config, consensus, log.child("clients"));
+            clients = ClientService.start(config, consensus, stateMachine, log.child("clients"));
         } catch (IOException | RuntimeException e) {
             try {
                 consensus.close();

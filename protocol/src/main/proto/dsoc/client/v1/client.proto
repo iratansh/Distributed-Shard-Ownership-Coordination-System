@@ -1,10 +1,12 @@
-// Client protocol (ROADMAP M6, ADR-0009).
+// Client protocol (ROADMAP M6, ADR-0009; leases M7, ADR-0010).
 //
 // Carried in ADR-0002 frames on a node's client_listen address. The frame
 // header's `type` field holds a MessageType; the payload is the matching
 // message. A connection starts with Hello / HelloReply; after a successful
 // handshake the client sends Requests and the node answers each with a
-// Response carrying the same request_id, in any order.
+// Response carrying the same request_id, in any order. A watch_ownership
+// request is answered by a Response and then by WatchEvents with the same
+// request_id until the connection closes.
 //
 // Compatibility: clients and nodes of different versions talk to each other,
 // so these messages follow protobuf's evolution rules strictly: never reuse or
@@ -24,6 +26,7 @@ enum MessageType {
   HELLO_REPLY = 2;
   REQUEST = 3;
   RESPONSE = 4;
+  WATCH_EVENT = 5;
 }
 
 // ---------------------------------------------------------------- handshake
@@ -50,10 +53,12 @@ message Welcome {
 message Request {
   // Chosen by the client and echoed in the Response.
   uint64 request_id = 1;
-  // Exactly-once: write, compare_and_set, keep_alive and close_session carry
+  // Exactly-once: write, compare_and_set, keep_alive, close_session and the
+  // lease commands (acquire_lease, renew_lease, release_lease) carry
   // the client's session and a sequence number (1, 2, 3, ...). Resending the
   // same (session_id, sequence) never applies the command twice: it returns
-  // the result of the first application. read and open_session ignore these.
+  // the result of the first application. read, get_owner, watch_ownership and
+  // open_session ignore these.
   uint64 session_id = 2;
   uint64 sequence = 3;
   oneof op {
@@ -63,6 +68,11 @@ message Request {
     WriteRequest write = 13;
     CompareAndSetRequest compare_and_set = 14;
     ReadRequest read = 15;
+    AcquireLeaseRequest acquire_lease = 16;
+    RenewLeaseRequest renew_lease = 17;
+    ReleaseLeaseRequest release_lease = 18;
+    GetOwnerRequest get_owner = 19;
+    WatchOwnershipRequest watch_ownership = 20;
   }
 }
 
@@ -92,6 +102,34 @@ message ReadRequest {
   string key = 1;
 }
 
+// Takes a lease on `resource` if it is free.
+message AcquireLeaseRequest {
+  string resource = 1;
+  string owner = 2;          // your identity, as GetOwner will report it
+  uint64 duration_ms = 3;    // 1 s to 10 min
+}
+
+message RenewLeaseRequest {
+  string resource = 1;
+  uint64 token = 2;
+}
+
+message ReleaseLeaseRequest {
+  string resource = 1;
+  uint64 token = 2;
+}
+
+// Linearizable.
+message GetOwnerRequest {
+  string resource = 1;
+}
+
+// Answered with the current owner, then a WatchEvent after every change this
+// node applies. Not linearizable: see docs/client-api.md.
+message WatchOwnershipRequest {
+  string resource = 1;
+}
+
 // ---------------------------------------------------------------- responses
 
 message Response {
@@ -103,7 +141,50 @@ message Response {
     CompareAndSetResult compare_and_set = 13;
     ReadResult read = 14;
     Error error = 15;
+    AcquireLeaseResult acquire_lease = 16;
+    RenewLeaseResult renew_lease = 17;
+    ReleaseLeaseResult release_lease = 18;
+    OwnerResult owner = 19;   // get_owner, watch_ownership
   }
+}
+
+// Pushed after a watch_ownership request.
+message WatchEvent {
+  uint64 request_id = 1;     // of the watch_ownership request
+  OwnerResult owner = 2;
+}
+
+message LeaseInfo {
+  string resource = 1;
+  string owner = 2;
+  uint64 token = 3;          // fencing token: present it to every resource you change
+  uint64 duration_ms = 4;
+  // Acquire and renew only: act as owner for at most this long, measured on
+  // your monotonic clock from when you sent the request (the first attempt,
+  // if retried). Shorter than duration_ms by a safety margin for clock drift.
+  uint64 valid_for_ms = 5;
+}
+
+message AcquireLeaseResult {
+  bool granted = 1;
+  LeaseInfo lease = 2;       // yours if granted; otherwise the holder's (no valid_for_ms)
+}
+
+message RenewLeaseResult {
+  bool renewed = 1;          // false: the token no longer holds the lease
+  LeaseInfo lease = 2;       // set if renewed
+}
+
+message ReleaseLeaseResult {
+  bool released = 1;         // false: the token no longer held the lease
+}
+
+message OwnerResult {
+  bool held = 1;
+  LeaseInfo lease = 2;       // set if held (no valid_for_ms)
+  // The log index this answer reflects. Watch events from one node arrive in
+  // increasing order; after reconnecting to another node, ignore older ones.
+  uint64 as_of_index = 3;
 }
 
 message SessionOpenedResult {
