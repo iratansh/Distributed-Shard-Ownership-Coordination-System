@@ -3,7 +3,7 @@ Manage ownership of resources across a cluster of machines
 
 Implemented in Java 25 ([ADR-0004](docs/decisions/0004-implementation-language-java.md)). Consensus uses [Apache Ratis](https://ratis.apache.org) ([ADR-0005](docs/decisions/0005-consensus-apache-ratis.md)); the deployment target is a three-node cluster on GCP Compute Engine ([ADR-0006](docs/decisions/0006-deployment-gcp-compute-engine.md)).
 
-Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, a replicated state machine (linearizable registers, crash-safe snapshots), and a failure-testing harness (fault injection in Docker, a linearizability checker) are implemented. The client API, leases, fencing and sharding are planned; see [ROADMAP.md](ROADMAP.md).
+Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, a replicated state machine (linearizable registers, crash-safe snapshots), a failure-testing harness (fault injection in Docker, a linearizability checker), and a client API with exactly-once sessions are implemented. Leases, fencing and sharding are planned; see [ROADMAP.md](ROADMAP.md).
 
 ## Development
 
@@ -26,7 +26,8 @@ Code compiles with `-Xlint:all -Werror` and Error Prone, and tests run with asse
 | `protocol` | Protocol Buffers schemas (state-machine commands and snapshots) and generated code |
 | `networking` | NIO event loop, frame codec, TCP connections, reconnecting connector ([docs/networking.md](docs/networking.md)) |
 | `consensus` | Apache Ratis integration and the replicated state machine: safety-checked settings, server, deterministic state, snapshots ([docs/consensus.md](docs/consensus.md)) |
-| `node` | The `dsoc-node` application; multi-process tests |
+| `client` | Java client library for the client API: sessions, retries, leader redirects ([docs/client-api.md](docs/client-api.md)) |
+| `node` | The `dsoc-node` application, including the client API server; multi-process tests |
 | `chaos` | Failure testing: operation histories, a linearizability checker, and fault injection against nodes in Docker ([docs/failure-testing.md](docs/failure-testing.md)) |
 | `tools` | The `dsoc-echo` demo; networking integration tests |
 
@@ -52,7 +53,7 @@ done
 
 The nodes elect a leader within a few seconds (`leader is now node N` in the logs). Stop them with SIGTERM (`kill %1 %2 %3`). Restart them **without** `--format`; their state lives under `/tmp/dsoc/node<N>`. Delete that directory to start over.
 
-Node configuration is described in [docs/configuration.md](docs/configuration.md), and storage formatting in [docs/consensus.md](docs/consensus.md). There is no client API yet (M6): the replicated registers are only reachable through Ratis's own client, which the tests use.
+Node configuration is described in [docs/configuration.md](docs/configuration.md), and storage formatting in [docs/consensus.md](docs/consensus.md). Applications use the client API on each node's `client_listen` address, through `dsoc.client.DsocClient` ([docs/client-api.md](docs/client-api.md)). There is no command-line client yet.
 
 ### Networking demo
 

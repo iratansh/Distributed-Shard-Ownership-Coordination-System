@@ -56,7 +56,7 @@ Each decision gets an ADR in `docs/decisions/` before the code that depends on i
 
 **Exit criteria:** echo integration tests pass reliably (10 consecutive runs), including forced partial writes and reconnects. ✔ (In C++ this was "under TSan"; Java has no TSan, see ADR-0004 for the substitutes.)
 
-Since ADR-0005 this layer carries the **client API** (M6); peer-to-peer Raft traffic goes through Ratis.
+Since ADR-0005 this layer carries the **client API** (served since M6); peer-to-peer Raft traffic goes through Ratis.
 
 ## M3: Node runtime on Ratis
 
@@ -101,13 +101,17 @@ Since ADR-0005 this layer carries the **client API** (M6); peer-to-peer Raft tra
 
 ## M6: Client API and idempotency
 
-- [ ] Client protocol over the M2 networking layer (ADR-0002 frames on `client_listen`), with a handshake (protocol version, cluster ID).
-- [ ] Not-leader responses with a leader hint (or forwarding to the leader).
-- [ ] Client sessions: `(client_id, sequence_number)` dedup table in the replicated state machine.
-- [ ] Linearizable reads via Ratis ReadIndex (`raft.server.read.option = LINEARIZABLE`).
-- [ ] Document the consistency guarantee of every public operation.
+- [x] Client protocol over the M2 networking layer: ADR-0002 frames on `client_listen`, a handshake checking protocol version and cluster ID, request IDs with responses in any order ([ADR-0009](docs/decisions/0009-client-protocol-and-sessions.md), [docs/client-api.md](docs/client-api.md)). One event-loop thread per node; requests are submitted to Ratis without blocking.
+- [x] Not-leader responses with a leader hint (no forwarding); followers serve linearizable reads.
+- [x] Client sessions in the replicated state machine: `(session_id, sequence)` with the last result recorded; retries return it, stale sequences and expired sessions are rejected, never applied. Sessions are in snapshots and expire by a monotonic cluster time built from node-stamped command times (replicas never read clocks).
+- [x] Linearizable reads via Ratis ReadIndex through the client API.
+- [x] Consistency guarantee of every public operation documented ([docs/client-api.md](docs/client-api.md)).
+- [x] Java client library (`client` module): sessions, keep-alives, same-sequence retries, leader redirects, "may have been applied" on failure.
+- [x] The M5 chaos workload now runs through the client API.
 
-**Exit criteria:** duplicate and retried requests across a leader change are applied exactly once (tested with the M5 harness).
+**Exit criteria:** duplicate and retried requests across a leader change are applied exactly once (tested with the M5 harness). ✔ (A deterministic test resends an identical command to a new leader after killing the first, after an overwrite, and after a snapshot and a restart of every node: it returns the first result and never applies again. In 4 chaos runs through the client API, 12,000–22,000 operations each, every history was linearizable, so no retried command was applied twice. One of those runs failed convergence: a follower stopped catching up after two isolations, which looks like a Ratis bug; see below and docs/failure-testing.md.)
+
+- [ ] Follow-up: a follower that stops catching up (seen once; leader's match index ahead of the follower's log, endless `INCONSISTENCY` heartbeats). Options: reproduce with Ratis debug logging and report upstream (related: RATIS-2523); leader-side detection with a leadership transfer as a workaround. Until then the chaos test can fail intermittently on convergence.
 
 ## M7: Leases and fencing
 

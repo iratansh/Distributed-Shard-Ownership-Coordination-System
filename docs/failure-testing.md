@@ -10,7 +10,8 @@ How the system is tested under faults (ROADMAP M5). Design and alternatives: [AD
 | `SnapshotFileTest` (consensus, unit) | in-process | simulated crash after every step of a snapshot write | the newest complete snapshot is always readable |
 | `ConsensusServerIntegrationTest` | Ratis servers in one JVM | stop/restart, lagging follower, a member that fails while applying | convergence, snapshot install, member-failure detection |
 | `NodeProcessIntegrationTest` | `dsoc-node` processes on the host | SIGKILL of random nodes (leaders included) during writes, SIGTERM | identical digests, every acknowledged write readable |
-| `ChaosIntegrationTest` | `dsoc-node` processes in Docker containers | SIGKILL, SIGSTOP pauses, partitions, delay and loss | **linearizability** of the recorded history, identical digests, no node died |
+| `ClientApiIntegrationTest` (node) | `dsoc-node` processes on the host | leader kill, full-cluster restart with snapshots | an identical retried command is never applied twice (M6) |
+| `ChaosIntegrationTest` | `dsoc-node` processes in Docker containers | SIGKILL, SIGSTOP pauses, partitions, delay and loss | **linearizability** of the recorded history (through the client API since M6), identical digests, no node died |
 | `LinearizabilityCheckerTest` (chaos, unit) | in-process | — | the checker itself (see below) |
 
 ## Running the chaos tests
@@ -66,5 +67,13 @@ A checker that accepts everything would make every test pass. So:
 - Partitions between clients and nodes; client crashes.
 - Clock faults (skew, jumps). Not needed until time enters the state machine with leases (M7).
 - Disk faults and power loss. SIGKILL leaves the page cache intact, so `fsync` durability is not exercised by any test (see [consensus.md](consensus.md)).
-- Duplicate requests across server restarts. Ratis's retry cache does not survive a restart; client sessions (M6) close that gap, and the checker would report a write applied twice.
+- Client-side faults: the client library itself is not crashed or paused mid-command.
 - Determinism: the seed fixes the fault schedule but not timing, so a failing run cannot be replayed exactly.
+
+## Findings
+
+- **M5:** the random-crash test assumed one node down at a time, which did not hold where JVMs start slowly (Linux container); fixed in the test.
+- **M6: a follower that stopped catching up.** In 1 of 4 chaos runs through the client API, node 1 never caught up after being isolated twice. The leader (node 3, itself restarted earlier) recorded node 1 as having entries up to 11,113, but node 1's log ended at 11,103. On every heartbeat node 1 replied `INCONSISTENCY` asking for 11,104, and the leader kept its `nextIndex` at 11,114 because Ratis never moves it below the recorded match index + 1. It sent only heartbeats, about every 5 s, for more than a minute until the test ended. Safety held: the history was linearizable and no command was applied twice. But the cluster was silently running on two nodes.
+  - Likely a Ratis log-appender bug in the family of [RATIS-2523](https://issues.apache.org/jira/browse/RATIS-2523), which is open with no fixed release; Ratis 3.3.1 is the latest release.
+  - Not reproduced on purpose: `StuckFollowerProbe` (`-Pchaos.probe=true`) isolated a follower under load 12 times without getting stuck. The failing run also involved a restarted leader and a snapshot taken while catching up.
+  - The convergence check fails the chaos test when this happens, and reports the index the node is stuck at.

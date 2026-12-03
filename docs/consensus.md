@@ -17,7 +17,7 @@ Code lives in the `consensus` module (package `dsoc.consensus`). Message schemas
 | State | `state.CoordinationState` | The replicated state: a pure, deterministic function of the committed commands. |
 | State machine | `CoordinationStateMachine` | Ratis adapter: applies entries, answers queries, takes, loads and installs snapshots. |
 | Snapshot files | `snapshot.SnapshotFile` | Snapshot file format and its crash-safe write protocol. |
-| Messages | `CoordinationMessages` | Builds command and query messages and decodes replies (for Ratis clients, until M6). |
+| Messages | `CoordinationMessages` | Builds command and query messages and decodes replies, for tests that use Ratis's own client. Applications use the client API ([client-api.md](client-api.md)). |
 | Schemas | `protocol`: `dsoc/statemachine/v1/state_machine.proto` | Commands, results, queries and the snapshot payload. |
 | Logging bridge | `logging.RatisLogging`, `logging.Slf4jProvider` | Routes Ratis's SLF4J output into the node's log sink. |
 
@@ -44,12 +44,28 @@ A failed **snapshot** does not stop the member: Ratis logs `Failed to take snaps
 | `RegisterWrite(key, value)` | command (replicated) | `RegisterWritten{revision}` |
 | `RegisterCompareAndSet(key, expected_revision, value)` | command | `RegisterWritten{revision}`, or `Rejection{REVISION_MISMATCH, current_revision}`. `expected_revision = 0` means "must not exist". |
 | `RegisterRead(key)` | query | `RegisterValue{found, value, revision}` |
-| `StateDigest` | query | SHA-256 of the canonical state, register count, last command index |
+| `StateDigest` | query | SHA-256 of the canonical state, register and session counts, last command index |
+| `OpenSession(timeout_ms)` | command | `SessionOpened{session_id}`; the ID is the command's log index (M6) |
+| `KeepAlive`, `CloseSession` | command, in a session | `SessionAck` |
+
+Any register command may carry a session reference `(session_id, sequence)`, and every command may carry the submitting node's wall-clock time (`submit_time_ms`); see Sessions below.
 
 - **Revisions.** A register's revision is the Raft log index of its last write, so revisions strictly increase across registers, leaders and restarts. Ratis writes its own entries too, so revisions are not consecutive.
 - **Consistency.** Commands are linearizable: each is applied once it is committed, at its log position. Queries sent through Ratis's read-only path are linearizable too, because Ratis performs a ReadIndex round with `raft.server.read.option = LINEARIZABLE`. Stale reads from a chosen replica (`sendStaleRead`) are not linearizable and are used only by tests and diagnostics.
 - **Rejections are results.** Malformed commands, invalid arguments (empty key, key over 256 bytes, value over 64 KiB) and failed compare-and-set preconditions return a `Rejection`, identically on every replica. They still consume their log index.
-- **Duplicates.** A client retry of the same request is deduplicated by Ratis's in-memory retry cache, which a restarted server loses. Exactly-once semantics across restarts and leader changes need client sessions (M6).
+- **Duplicates.** Commands in a client session are applied at most once per `(session_id, sequence)`, across leader changes, snapshots and restarts (next section). Commands without a session (used only by tests through Ratis's client) are deduplicated only by Ratis's in-memory retry cache.
+
+## Sessions
+
+Client sessions give exactly-once commands ([ADR-0009](decisions/0009-client-protocol-and-sessions.md), [client-api.md](client-api.md)). The state records, per session, the last sequence applied and its encoded result:
+
+- a higher sequence is applied and its result recorded (gaps are allowed);
+- the last sequence again returns the recorded result without applying anything;
+- a lower sequence is rejected (`STALE_SEQUENCE`), and an unknown or expired session is rejected (`UNKNOWN_SESSION`), both without applying anything.
+
+**Time without clocks.** The node that submits a command stamps it with its wall-clock time. The state keeps a monotonic *cluster time* (the largest stamp seen) and expires sessions idle for longer than their timeout. Replicas never read clocks, so they all expire the same sessions at the same log position. Clock skew between nodes changes when sessions expire, never whether a command is applied twice.
+
+Sessions, their recorded results and the cluster time are in the snapshot. At most 100,000 sessions are open at once.
 
 ## Determinism
 
@@ -165,8 +181,8 @@ All suites passed 5 consecutive runs on macOS (JDK 25), and on Linux (Ubuntu 24.
 
 ## Limitations and known gaps
 
-- **No client API.** `client_listen` is not bound yet (M6). Tests use Ratis's own client and `CoordinationMessages`.
-- **Exactly-once only within Ratis's retry cache.** Duplicate retries after a server restart can apply twice; client sessions in the state machine (M6) fix this.
+- **Exactly-once needs a session.** Commands sent without a session (only tests do this, through Ratis's client) rely on Ratis's retry cache, which a restart loses.
+- **A follower that stopped catching up** was seen once in the M6 chaos runs: after two isolations, the leader's record of the follower's log ran ahead of the follower's actual log, and the leader kept sending heartbeats the follower rejected (`INCONSISTENCY`), indefinitely. The cluster stayed available on the other two nodes and every history was linearizable, but one more failure would have stopped progress. It looks like a Ratis log-appender bug in the same family as [RATIS-2523](https://issues.apache.org/jira/browse/RATIS-2523) (open, no fixed release). Not reproduced on purpose yet; see [failure-testing.md](failure-testing.md).
 - **No lease, fencing or ownership commands yet** (M7).
 - **Rolling upgrades are unsupported.** A command kind unknown to an older replica is rejected there and accepted on newer ones, so mixed versions would diverge. New kinds need a committed cluster-version gate first (ADR-0007).
 - **Recovery from a dead member needs a supervisor.** The node exits with status 70 when its member stops on its own (see [Member failure](#member-failure)), but nothing restarts it until deployment adds a supervisor (M11).
