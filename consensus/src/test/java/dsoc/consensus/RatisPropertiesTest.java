@@ -76,7 +76,7 @@ class RatisPropertiesTest {
 
     @Test
     void propertiesUseConfiguredElectionTimeouts() {
-        final ConsensusOptions options = new ConsensusOptions(Duration.ofMillis(300), Duration.ofMillis(700));
+        final ConsensusOptions options = ConsensusOptions.DEFAULTS.withElectionTimeouts(Duration.ofMillis(300), Duration.ofMillis(700));
         final RaftProperties properties = RatisProperties.forNode(config(), options);
 
         assertEquals(300, RaftServerConfigKeys.Rpc.timeoutMin(properties).toLong(TimeUnit.MILLISECONDS));
@@ -125,10 +125,38 @@ class RatisPropertiesTest {
 
     @Test
     void rejectsInvalidElectionTimeouts() {
-        assertThrows(IllegalArgumentException.class, () -> new ConsensusOptions(Duration.ZERO, Duration.ofSeconds(1)));
         assertThrows(
                 IllegalArgumentException.class,
-                () -> new ConsensusOptions(Duration.ofSeconds(1), Duration.ofSeconds(1)));
+                () -> ConsensusOptions.DEFAULTS.withElectionTimeouts(Duration.ZERO, Duration.ofSeconds(1)));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ConsensusOptions.DEFAULTS.withElectionTimeouts(Duration.ofSeconds(1), Duration.ofSeconds(1)));
+        assertThrows(IllegalArgumentException.class, () -> ConsensusOptions.DEFAULTS.withSnapshotThreshold(0));
         assertTrue(ConsensusOptions.DEFAULTS.electionTimeoutMin().compareTo(Duration.ofMillis(300)) > 0);
+    }
+
+    @Test
+    void snapshotsAreTakenAutomaticallyAtTheThreshold() {
+        final RaftProperties properties =
+                RatisProperties.forNode(config(), ConsensusOptions.DEFAULTS.withSnapshotThreshold(64));
+
+        assertTrue(RaftServerConfigKeys.Snapshot.autoTriggerEnabled(properties));
+        assertEquals(64, RaftServerConfigKeys.Snapshot.autoTriggerThreshold(properties));
+        assertEquals(64, RaftServerConfigKeys.Snapshot.creationGap(properties));
+        assertEquals(RatisProperties.SNAPSHOTS_RETAINED, RaftServerConfigKeys.Snapshot.retentionFileNum(properties));
+    }
+
+    @Test
+    void overridesAreAppliedButCannotPassTheSafetyCheck() {
+        final RaftProperties tuned = RatisProperties.forNode(
+                config(),
+                ConsensusOptions.DEFAULTS.withOverrides(p -> RaftServerConfigKeys.Log.setPurgeGap(p, 8)));
+        assertEquals(8, RaftServerConfigKeys.Log.purgeGap(tuned));
+        RatisProperties.requireSafe(tuned);
+
+        final RaftProperties unsafe = RatisProperties.forNode(
+                config(),
+                ConsensusOptions.DEFAULTS.withOverrides(p -> RaftServerConfigKeys.Log.setUnsafeFlushEnabled(p, true)));
+        assertThrows(IllegalStateException.class, () -> RatisProperties.requireSafe(unsafe));
     }
 }

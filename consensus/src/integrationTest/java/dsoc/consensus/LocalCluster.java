@@ -29,7 +29,7 @@ import org.apache.ratis.util.TimeDuration;
 final class LocalCluster implements AutoCloseable {
 
     static final ConsensusOptions FAST_ELECTIONS =
-            new ConsensusOptions(Duration.ofMillis(300), Duration.ofMillis(600));
+            ConsensusOptions.DEFAULTS.withElectionTimeouts(Duration.ofMillis(300), Duration.ofMillis(600));
 
     private final List<NodeConfig> configs = new ArrayList<>();
     private final Map<Long, ConsensusServer> servers = new HashMap<>();

@@ -24,6 +24,9 @@ public final class RatisProperties {
     /** Subdirectory of {@code data_dir} that holds Ratis storage. */
     public static final String STORAGE_SUBDIR = "ratis";
 
+    /** Snapshot files kept per node; older ones are deleted after each new snapshot. */
+    public static final int SNAPSHOTS_RETAINED = 2;
+
     private RatisProperties() {}
 
     public static Path storageRoot(NodeConfig config) {
@@ -41,12 +44,20 @@ public final class RatisProperties {
         RaftServerConfigKeys.Rpc.setTimeoutMin(properties, millis(options.electionTimeoutMin().toMillis()));
         RaftServerConfigKeys.Rpc.setTimeoutMax(properties, millis(options.electionTimeoutMax().toMillis()));
 
+        // State-machine snapshots (ROADMAP M4): taken every snapshotThreshold applied entries.
+        RaftServerConfigKeys.Snapshot.setAutoTriggerEnabled(properties, true);
+        RaftServerConfigKeys.Snapshot.setAutoTriggerThreshold(properties, options.snapshotThreshold());
+        RaftServerConfigKeys.Snapshot.setCreationGap(
+                properties, Math.min(options.snapshotThreshold(), RaftServerConfigKeys.Snapshot.CREATION_GAP_DEFAULT));
+        RaftServerConfigKeys.Snapshot.setRetentionFileNum(properties, SNAPSHOTS_RETAINED);
+
         // Safety-relevant settings (ADR-0005). Checked again by requireSafe().
         RaftServerConfigKeys.Log.setUnsafeFlushEnabled(properties, false);
         RaftServerConfigKeys.Log.setAsyncFlushEnabled(properties, false);
         RaftServerConfigKeys.Read.setOption(properties, RaftServerConfigKeys.Read.Option.LINEARIZABLE);
         RaftServerConfigKeys.Read.setLeaderLeaseEnabled(properties, false);
 
+        options.overrides().accept(properties);
         return properties;
     }
 
