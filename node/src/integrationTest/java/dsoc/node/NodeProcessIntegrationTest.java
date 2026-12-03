@@ -111,6 +111,9 @@ class NodeProcessIntegrationTest {
         try (NodeProcesses nodes = new NodeProcesses(dir, 3, 8)) {
             try {
                 nodes.startAll(true);
+                for (long id = 1; id <= 3; id++) {
+                    nodes.awaitRunning(id, 60);
+                }
                 final RaftClient client = nodes.client();
                 write(client, "warmup", "x");
 
@@ -118,14 +121,17 @@ class NodeProcessIntegrationTest {
                 final List<Long> killed = new ArrayList<>();
                 final CompletableFuture<Void> chaos = CompletableFuture.runAsync(() -> {
                     try {
+                        // At least 15 s and 5 kills. A restarted node must be running again before
+                        // the next kill, so at most one node is down even where JVMs start slowly.
                         final long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-                        while (System.nanoTime() < end) {
+                        while (System.nanoTime() < end || killed.size() < 5) {
                             Thread.sleep(300 + random.nextInt(900));
                             final long victim = 1L + random.nextInt(3);
                             nodes.kill(victim);
                             killed.add(victim);
                             Thread.sleep(200 + random.nextInt(600));
                             nodes.start(victim, false);
+                            nodes.awaitRunning(victim, 60);
                         }
                     } catch (IOException | InterruptedException e) {
                         throw new IllegalStateException(e);

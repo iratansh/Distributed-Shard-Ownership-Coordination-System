@@ -32,6 +32,7 @@ final class NodeProcesses implements AutoCloseable {
     private final Path dir;
     private final int size;
     private final Map<Long, Process> processes = new HashMap<>();
+    private final Map<Long, Path> launchLogs = new HashMap<>();
     private final List<RaftClient> clients = new ArrayList<>();
     private int launches;
 
@@ -95,7 +96,24 @@ final class NodeProcesses implements AutoCloseable {
                 .redirectOutput(log.toFile())
                 .start();
         processes.put(nodeId, process);
+        launchLogs.put(nodeId, log);
         return process;
+    }
+
+    /** Waits until the latest launch of {@code nodeId} logs that it is running. */
+    void awaitRunning(long nodeId, long timeoutSeconds) throws IOException, InterruptedException {
+        final Path log;
+        synchronized (this) {
+            log = launchLogs.get(nodeId);
+        }
+        final String running = "node" + nodeId + ": state RUNNING";
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        while (!Files.readString(log, StandardCharsets.UTF_8).contains(running)) {
+            if (System.nanoTime() > deadline) {
+                throw new IOException("node " + nodeId + " not running after " + timeoutSeconds + " s (" + log + ")");
+            }
+            Thread.sleep(50);
+        }
     }
 
     synchronized Process process(long nodeId) {
