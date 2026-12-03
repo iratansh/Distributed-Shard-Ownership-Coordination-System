@@ -1,8 +1,8 @@
 # Consensus and the replicated state machine
 
-Status: **partially implemented** (ROADMAP M3–M7). Each `dsoc-node` runs a member of the cluster's Raft group using [Apache Ratis](https://ratis.apache.org) 3.3.1 ([ADR-0005](decisions/0005-consensus-apache-ratis.md)). The project does not implement Raft itself.
+Status: **partially implemented** (ROADMAP M3–M8). Each `dsoc-node` runs a member of the cluster's Raft group using [Apache Ratis](https://ratis.apache.org) 3.3.1 ([ADR-0005](decisions/0005-consensus-apache-ratis.md)). The project does not implement Raft itself.
 
-The replicated state machine holds linearizable **registers**, client **sessions** (ADR-0009) and ownership **leases** with fencing tokens (ADR-0010), with durable, checksummed snapshots ([ADR-0007](decisions/0007-replicated-state-machine.md)).
+The replicated state machine holds linearizable **registers**, client **sessions** (ADR-0009), ownership **leases** with fencing tokens (ADR-0010) and **shard maps** (ADR-0011), with durable, checksummed snapshots ([ADR-0007](decisions/0007-replicated-state-machine.md)).
 
 Code lives in the `consensus` module (package `dsoc.consensus`). Message schemas live in the `protocol` module.
 
@@ -78,6 +78,14 @@ Snapshots list registers, sessions and leases in sorted order, so equal states e
 ## Leases
 
 Lease commands (`AcquireLease`, `RenewLease`, `ReleaseLease`, `ExpireLease`, and the `GetOwner` query) are described in [lease-design.md](lease-design.md). The state never expires a lease by itself. `LeaseKeeper`, inside `CoordinationStateMachine`, runs only on the leader: it times every lease with `System.nanoTime()` from when the leader applied its grant or last renewal, and commits `ExpireLease(token, renewed_at)` when the time is up; a stale expiry has no effect. On `notifyLeaderReady` it restarts every timer at full duration, because a new leader cannot know when its predecessor last saw a renewal. Expiry commands are submitted through the member's own Raft server.
+
+## Shard maps
+
+Shard map commands (`CreateShardMap`, `JoinShardMap`, `RenewMembership`, `LeaveShardMap`, `AcknowledgeHandoff`, the leader-only `ExpireMember` and `ExpireHandoff`, and the `GetShardMap` query) are described in [sharding.md](sharding.md). Rebalancing is deterministic and runs inside `CoordinationState` (`ShardMaps`) on every replica, using rendezvous hashing from the `sharding` module. `LeaseKeeper` also times memberships and handoffs: after each command that touches a shard map, the state machine reports the map's memberships and pending handoffs, and the keeper reconciles its timers.
+
+## Membership and failure suspicion
+
+`ConsensusServer.status()` (and the client API's `GetClusterStatus`) reports this member's role, term, leader and applied index, and how long ago it last heard from each peer: every follower on the leader, the leader on a follower. These numbers are suspicion, not failure (ROADMAP D5); nothing in the replicated state depends on them.
 
 ## Snapshots
 
@@ -197,7 +205,6 @@ All suites passed 5 consecutive runs on macOS (JDK 25), and on Linux (Ubuntu 24.
 - **Durability of installed snapshots** depends on Ratis's follower-side file handling, which does not `fsync` the way our writer does. Not verified.
 - **macOS durability.** `fsync` does not flush the drive's write cache on macOS; durability claims apply to Linux.
 - **No authentication or encryption** on the peer port. Deployment relies on private networking and firewall rules (ADR-0006).
-- **Membership and failure-suspicion information is not exposed** beyond log lines (M8).
 - **Static membership.** The group is formed from the config file; adding or removing members needs M9.
 - **IPv6 member addresses** are formatted as `[addr]:port` but have not been tested with Ratis.
 - **Dependency size.** Ratis and its bundled gRPC/Netty/protobuf add about 20 MB to the node's classpath; protobuf-java adds about 2 MB.

@@ -3,7 +3,7 @@ Manage ownership of resources across a cluster of machines
 
 Implemented in Java 25 ([ADR-0004](docs/decisions/0004-implementation-language-java.md)). Consensus uses [Apache Ratis](https://ratis.apache.org) ([ADR-0005](docs/decisions/0005-consensus-apache-ratis.md)); the deployment target is a three-node cluster on GCP Compute Engine ([ADR-0006](docs/decisions/0006-deployment-gcp-compute-engine.md)).
 
-Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, a replicated state machine (linearizable registers, crash-safe snapshots), a failure-testing harness (fault injection in Docker, a linearizability checker), a client API with exactly-once sessions, and ownership leases with fencing tokens are implemented. Sharding is planned; see [ROADMAP.md](ROADMAP.md).
+Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, a replicated state machine (linearizable registers, crash-safe snapshots), a failure-testing harness (fault injection in Docker, a linearizability checker), a client API with exactly-once sessions, ownership leases with fencing tokens, and shard maps that assign shards to application workers are implemented. Membership changes, observability and deployment are planned; see [ROADMAP.md](ROADMAP.md).
 
 ## Development
 
@@ -24,9 +24,10 @@ Code compiles with `-Xlint:all -Werror` and Error Prone, and tests run with asse
 |--------|----------|
 | `core` | Configuration parsing, logging |
 | `protocol` | Protocol Buffers schemas (state-machine commands and snapshots) and generated code |
+| `sharding` | Shard placement: rendezvous hashing and the resource-to-shard hash ([docs/sharding.md](docs/sharding.md)) |
 | `networking` | NIO event loop, frame codec, TCP connections, reconnecting connector ([docs/networking.md](docs/networking.md)) |
 | `consensus` | Apache Ratis integration and the replicated state machine: safety-checked settings, server, deterministic state, snapshots ([docs/consensus.md](docs/consensus.md)) |
-| `client` | Java client library for the client API: sessions, retries, leader redirects, leases, ownership watches, and `FencingGuard` for downstream resources ([docs/client-api.md](docs/client-api.md), [docs/lease-design.md](docs/lease-design.md)) |
+| `client` | Java client library for the client API: sessions, retries, leader redirects, leases, ownership watches, `FencingGuard` for downstream resources, and `ShardWorker` for shard-map members ([docs/client-api.md](docs/client-api.md), [docs/lease-design.md](docs/lease-design.md)) |
 | `node` | The `dsoc-node` application, including the client API server; multi-process tests |
 | `chaos` | Failure testing: operation histories, a linearizability checker, and fault injection against nodes in Docker ([docs/failure-testing.md](docs/failure-testing.md)) |
 | `tools` | The `dsoc-echo` demo; networking integration tests |

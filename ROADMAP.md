@@ -129,13 +129,17 @@ Since ADR-0005 this layer carries the **client API** (served since M6); peer-to-
 
 ## M8: Sharding
 
-- [ ] Rendezvous hashing placement (ADR comparing it with consistent hashing).
-- [ ] Configurable shard count.
-- [ ] Shard ownership transitions committed through Ratis: `OWNED → HANDING_OFF → RELEASED → OWNED(new)`.
-- [ ] Controlled, rate-limited rebalancing driven by committed membership, not raw suspicion.
-- [ ] Expose membership and failure-suspicion information from Ratis (follower last-contact times), deferred from M3.
+- [x] Rendezvous hashing placement, in a new `sharding` module ([ADR-0011](docs/decisions/0011-sharding.md) compares it with consistent hashing). The hash is fixed and pinned by tests against an independent implementation.
+- [x] Configurable shard count per shard map (1–4096), and `max_concurrent_moves`.
+- [x] Shard owners are application workers (decided with the project owner). Membership is a lease per worker, renewed as a heartbeat and expired only by the leader's monotonic timer.
+- [x] Shard ownership transitions committed through Ratis: `OWNED → HANDING_OFF → RELEASED → OWNED(new)`, with the old owner's acknowledgement or a leader-timed handoff expiry; each grant's fencing token is its log index.
+- [x] Controlled, rate-limited rebalancing driven by committed membership: deterministic, inside the replicated state, at most `max_concurrent_moves` handoffs at once.
+- [x] Membership and failure-suspicion information from Ratis: `GetClusterStatus` (role, term, leader, applied index, per-peer last-contact times). Advisory only (D5).
+- [x] `ShardWorker` in the client library: joins, renews, reports assigned and revoked shards, acknowledges handoffs, and stops using shards when its validity runs out.
 
-**Exit criteria:** shard movement after a node failure is close to the theoretical minimum; unowned time is bounded and measured.
+**Exit criteria:** shard movement after a node failure is close to the theoretical minimum; unowned time is bounded and measured. ✔ (`ShardingIntegrationTest`, real `dsoc-node` processes, 64 shards, four workers with 3 s memberships, 4 runs: a crashed worker's 17 shards moved and nothing else, which is the minimum; unowned time per moved shard 2.9–3.9 s, within the bound of one membership duration plus one renewal interval; a joining worker took its 18 shards with at most 8 handoffs at once; no two workers' ownership of a shard ever overlapped. Unit tests check the rebalancer's invariants over 200 random histories.)
+
+- [ ] Follow-ups: shard maps under node faults in the chaos harness; weighted placement for unequal workers; a shorter unowned time after crashes (members could watch the map instead of waiting for their next renewal).
 
 ## M9: Membership changes and long-term operation
 

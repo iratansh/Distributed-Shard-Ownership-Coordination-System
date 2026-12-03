@@ -14,6 +14,9 @@ How the system is tested under faults (ROADMAP M5). Design and alternatives: [AD
 | `LeaseIntegrationTest` (consensus) | Ratis servers in one JVM | leader stop during a lease | expiry no earlier than the duration; only the leader times leases; a new leader waits a full duration |
 | `LeaseApiIntegrationTest` (node) | `dsoc-node` processes on the host | SIGKILL of the leader | lease API, tokens, watches; a lease survives a leader crash and is waited out |
 | `LeaseChaosIntegrationTest` | `dsoc-node` processes in Docker containers | the chaos faults below, plus lease holders that pause past their leases | no two holders' validity windows overlap; the fenced resource never accepts a stale token after a newer one (M7) |
+| `ShardMapsTest` (consensus, unit) | in-process | random membership changes, stale tokens | rebalancer invariants after every command; convergence to rendezvous placement |
+| `ShardMapIntegrationTest` (consensus) | Ratis servers in one JVM | silent members, unacknowledged handoffs | expiry no earlier than the duration; handoffs time out after the owner's duration |
+| `ShardingIntegrationTest` (node) | `dsoc-node` processes + in-process workers | a worker crash; a worker join | exactly the crashed worker's shards move; unowned time measured and bounded; ≤ `max_concurrent_moves` handoffs; no overlapping ownership (M8) |
 | `ChaosIntegrationTest` | `dsoc-node` processes in Docker containers | SIGKILL, SIGSTOP pauses, partitions, delay and loss | **linearizability** of the recorded history (through the client API since M6), identical digests, no node died |
 | `LinearizabilityCheckerTest` (chaos, unit) | in-process | — | the checker itself (see below) |
 

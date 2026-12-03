@@ -24,6 +24,13 @@ Commands (anything that changes state) must reach the leader. A follower answers
 | `RenewLease(resource, token)` | command, in a session | Linearizable. Extends the lease if `token` still holds it (same token, new `valid_for_ms` from this request's send time); otherwise reports it lost. | As `Write`. |
 | `ReleaseLease(resource, token)` | command, in a session | Linearizable. Ends the lease if `token` still holds it. | As `Write`. |
 | `GetOwner(resource)` | query | Linearizable. The current holder and token, or free. A lease is held until its expiry commits, at least one duration after its last renewal. | Retry. |
+| `CreateShardMap(name, shard_count, max_concurrent_moves)` | command, in a session | Linearizable. Creates a shard map; a repeat with the same settings is a no-op (`SHARD_MAP_EXISTS` if different). | As `Write`. |
+| `JoinShardMap(map, member, duration)` | command, in a session | Linearizable. Joins as a member with a membership lease; rebalances. Returns the member's shards and `valid_for_ms`. `ALREADY_MEMBER` if the name is held. | As `Write`. |
+| `RenewMembership(map, member, token)` | command, in a session | Linearizable heartbeat. Returns the member's shards (`OWNED` or handing off), valid until the send time plus `valid_for_ms`; `member = false` if the membership is gone. | As `Write`. |
+| `AcknowledgeHandoff(map, shard, token)` | command, in a session | Linearizable. "Stopped using this shard": completes its handoff to the next owner. | As `Write`. |
+| `LeaveShardMap(map, member, token)` | command, in a session | Linearizable. Leaves; the member's shards move at once. | As `Write`. |
+| `GetShardMap(map)` | query | Linearizable. Members, every shard's state, owner and token, and completed moves. | Retry. |
+| `GetClusterStatus` | local | **Not linearizable.** The answering node's role, term, leader, applied index, and milliseconds since it last heard from each peer. For operators. | Retry. |
 | `WatchOwnership(resource)` | stream | **Not linearizable.** The current owner, then every change one node applies, each with the log index it reflects; may lag, may skip intermediate owners. The node re-sends the current state every 2 s. For reacting, never as proof of ownership. | Reconnect (to any node) and watch again; drop events older than ones already seen. |
 
 ### Leases and fencing
@@ -33,6 +40,10 @@ Leases are decided by the leader's monotonic clock, not by timestamps; see [leas
 - The cluster expires a lease no earlier than one duration after it applied the last grant or renewal, and a new leader waits a full duration after taking over.
 - A holder may act until its request's **send time** plus `valid_for_ms` = duration − (2 % + 100 ms), on its own monotonic clock. `DsocClient` measures from the first attempt of a retried request.
 - A holder can still pause past its window. Every resource it changes must reject tokens lower than one it has seen (`FencingGuard` in the client library).
+
+### Shard maps
+
+See [sharding.md](sharding.md) ([ADR-0011](decisions/0011-sharding.md)). A worker may use a shard only while its latest renewal listed it as owned and that renewal is still valid (the same timing rule as leases); when a renewal shows the shard handing off, it stops and acknowledges. `ShardWorker` in the client library does this. Shard tokens increase with every new owner, for fencing.
 
 ### Revisions
 
@@ -64,6 +75,7 @@ A register's revision is the Raft log index of its last write. Revisions are str
 | `INVALID_ARGUMENT` | Empty or too-long key, resource or owner (256 bytes), too-large value (64 KiB), missing session, bad session timeout or lease duration (1 s to 10 min). | No. |
 | `RESOURCE_EXHAUSTED` | Too many sessions (100,000), leases (100,000), requests in flight on the connection (1,024) or watches on it (1,024). | No. |
 | `BAD_REQUEST` | Malformed request. | No. |
+| `UNKNOWN_SHARD_MAP`, `SHARD_MAP_EXISTS`, `ALREADY_MEMBER` | Shard map errors. | No. |
 | `WRONG_CLUSTER`, `UNSUPPORTED_VERSION` | Handshake failures. | — |
 
 ## Limits
