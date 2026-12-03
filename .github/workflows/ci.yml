@@ -10,36 +10,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-and-test:
-    name: ${{ matrix.preset }}
+  check:
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [debug, release, asan, tsan]
-
     steps:
       - uses: actions/checkout@v4
 
-      # Sanitizer runtimes in LLVM 18 fail with "unexpected memory mapping"
-      # when the host kernel uses 32 bits of mmap ASLR entropy (the default on
-      # recent Ubuntu runner kernels). Containers share the host kernel, so
-      # this has to be set on the runner itself.
-      - name: Reduce mmap ASLR entropy for sanitizers
-        if: matrix.preset == 'asan' || matrix.preset == 'tsan'
-        run: sudo sysctl -w vm.mmap_rnd_bits=28
-
-      - uses: docker/setup-buildx-action@v3
-
-      - name: Build dev image
-        uses: docker/build-push-action@v6
+      - uses: actions/setup-java@v4
         with:
-          context: deployment/docker
-          file: deployment/docker/dev.Dockerfile
-          tags: dsoc-dev:latest
-          load: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          distribution: temurin
+          java-version: "25"
 
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Compiles with -Xlint:all -Werror, runs unit and integration tests.
+      # --warning-mode fail keeps the build free of Gradle deprecations.
       - name: Build and test
-        run: scripts/dev test ${{ matrix.preset }}
+        run: ./gradlew check --warning-mode fail
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: "**/build/reports/tests/"
