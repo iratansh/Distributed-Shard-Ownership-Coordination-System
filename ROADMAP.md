@@ -143,13 +143,14 @@ Since ADR-0005 this layer carries the **client API** (served since M6); peer-to-
 
 ## M9: Membership changes and long-term operation
 
-- [ ] Add/remove nodes through Ratis `setConfiguration` (joint consensus), with an operator command.
-- [ ] Snapshot installation on new or lagging nodes using the M4 snapshot format.
-- [ ] Ratis log purging after snapshots, tuned and tested.
-- [ ] Power-loss durability testing (for example LazyFS, which drops unsynced writes, or VM resets), now that process crashes are covered (M5).
-- [ ] Chaos schedules with overlapping faults, majority loss, client-side partitions and larger clusters (extends the M5 nemesis).
+- [x] Add/remove nodes through Ratis `setConfiguration` (joint consensus), with an operator command: `MembershipAdmin` and `dsoc-admin` (`members`, `add`, `remove`), compare-and-set against the leader's configuration ([ADR-0012](docs/decisions/0012-membership-and-log-retention.md), [docs/operations.md](docs/operations.md)). Ratis persists the configuration, so it survives purging and restarts.
+- [x] A removed node exits with status 78 (`EX_CONFIG`), distinct from 70, so supervisors can be told not to restart it.
+- [x] Snapshot installation on new or lagging nodes using the M4 snapshot format: a joining node and a follower that was down both install snapshots.
+- [x] Ratis log purging after snapshots, tuned and tested: configurable segment size (`log_segment_kib`, default 8 MiB instead of Ratis's 32 MiB), purge up to the snapshot even while a follower is down, `snapshot_threshold` entries preserved for briefly lagging followers.
+- [ ] Power-loss durability testing. Not done: LazyFS (drops unsynced writes on demand) is the plan, and Docker here supports the FUSE device it needs, but building it from its public source was not approved in this session. SIGKILL tests still do not exercise `fsync`.
+- [x] Chaos schedules with overlapping faults, majority loss, client-side partitions (the leader cut off from clients) and a five-node cluster: `fiveNodesSurviveOverlappingFaultsAndMajorityLoss`.
 
-**Exit criteria:** a fourth node joins under load and catches up via snapshot.
+**Exit criteria:** a fourth node joins under load and catches up via snapshot. ✔ (`MembershipProcessIntegrationTest`, real `dsoc-node` processes: a fourth node is added while clients write through the client API, in under a second, and catches up by installing a snapshot because the leader had purged its log; all four replicas' digests match. In-process tests add a member under load, remove the leader, restart every node after a change, and keep the log bounded while a follower is down. Five-node aggressive chaos, 4 runs of 60–90 s: every history linearizable, including runs with majority loss, overlapping faults and the leader cut off from clients.)
 
 ## M10: Observability and performance
 

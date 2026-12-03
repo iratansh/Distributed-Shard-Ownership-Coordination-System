@@ -3,7 +3,7 @@ Manage ownership of resources across a cluster of machines
 
 Implemented in Java 25 ([ADR-0004](docs/decisions/0004-implementation-language-java.md)). Consensus uses [Apache Ratis](https://ratis.apache.org) ([ADR-0005](docs/decisions/0005-consensus-apache-ratis.md)); the deployment target is a three-node cluster on GCP Compute Engine ([ADR-0006](docs/decisions/0006-deployment-gcp-compute-engine.md)).
 
-Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, a replicated state machine (linearizable registers, crash-safe snapshots), a failure-testing harness (fault injection in Docker, a linearizability checker), a client API with exactly-once sessions, ownership leases with fencing tokens, and shard maps that assign shards to application workers are implemented. Membership changes, observability and deployment are planned; see [ROADMAP.md](ROADMAP.md).
+Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, a replicated state machine (linearizable registers, crash-safe snapshots), a failure-testing harness (fault injection in Docker, a linearizability checker), a client API with exactly-once sessions, ownership leases with fencing tokens, shard maps that assign shards to application workers, and membership changes (`dsoc-admin`) are implemented. Observability, performance work and deployment are planned; see [ROADMAP.md](ROADMAP.md).
 
 ## Development
 
@@ -30,7 +30,7 @@ Code compiles with `-Xlint:all -Werror` and Error Prone, and tests run with asse
 | `client` | Java client library for the client API: sessions, retries, leader redirects, leases, ownership watches, `FencingGuard` for downstream resources, and `ShardWorker` for shard-map members ([docs/client-api.md](docs/client-api.md), [docs/lease-design.md](docs/lease-design.md)) |
 | `node` | The `dsoc-node` application, including the client API server; multi-process tests |
 | `chaos` | Failure testing: operation histories, a linearizability checker, and fault injection against nodes in Docker ([docs/failure-testing.md](docs/failure-testing.md)) |
-| `tools` | The `dsoc-echo` demo; networking integration tests |
+| `tools` | `dsoc-admin` for membership changes ([docs/operations.md](docs/operations.md)); the `dsoc-echo` demo; networking integration tests |
 
 ### Running on Linux
 

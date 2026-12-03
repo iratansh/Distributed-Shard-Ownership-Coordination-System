@@ -1,6 +1,6 @@
 # Consensus and the replicated state machine
 
-Status: **partially implemented** (ROADMAP M3–M8). Each `dsoc-node` runs a member of the cluster's Raft group using [Apache Ratis](https://ratis.apache.org) 3.3.1 ([ADR-0005](decisions/0005-consensus-apache-ratis.md)). The project does not implement Raft itself.
+Status: **partially implemented** (ROADMAP M3–M9). Each `dsoc-node` runs a member of the cluster's Raft group using [Apache Ratis](https://ratis.apache.org) 3.3.1 ([ADR-0005](decisions/0005-consensus-apache-ratis.md)). The project does not implement Raft itself.
 
 The replicated state machine holds linearizable **registers**, client **sessions** (ADR-0009), ownership **leases** with fencing tokens (ADR-0010) and **shard maps** (ADR-0011), with durable, checksummed snapshots ([ADR-0007](decisions/0007-replicated-state-machine.md)).
 
@@ -82,6 +82,14 @@ Lease commands (`AcquireLease`, `RenewLease`, `ReleaseLease`, `ExpireLease`, and
 ## Shard maps
 
 Shard map commands (`CreateShardMap`, `JoinShardMap`, `RenewMembership`, `LeaveShardMap`, `AcknowledgeHandoff`, the leader-only `ExpireMember` and `ExpireHandoff`, and the `GetShardMap` query) are described in [sharding.md](sharding.md). Rebalancing is deterministic and runs inside `CoordinationState` (`ShardMaps`) on every replica, using rendezvous hashing from the `sharding` module. `LeaseKeeper` also times memberships and handoffs: after each command that touches a shard map, the state machine reports the map's memberships and pending handoffs, and the keeper reconciles its timers.
+
+## Membership changes
+
+Members are added and removed with Ratis's joint consensus, through `MembershipAdmin` and `dsoc-admin`, as compare-and-set changes against the leader's current configuration ([operations.md](operations.md), [ADR-0012](decisions/0012-membership-and-log-retention.md)). Ratis stores the configuration in its storage metadata, so it survives log purging and restarts; a node's `member` lines are only used to format its storage. A node that finds it has been removed exits with status 78 (`ConsensusServer.isMember()`).
+
+## Log retention
+
+The log is purged up to the latest snapshot, keeping `snapshot_threshold` entries behind it, in segments of `log_segment_kib` (default 8 MiB), even while a follower lags or is down: that follower then installs a snapshot. See [operations.md](operations.md#log-retention).
 
 ## Membership and failure suspicion
 
@@ -205,7 +213,6 @@ All suites passed 5 consecutive runs on macOS (JDK 25), and on Linux (Ubuntu 24.
 - **Durability of installed snapshots** depends on Ratis's follower-side file handling, which does not `fsync` the way our writer does. Not verified.
 - **macOS durability.** `fsync` does not flush the drive's write cache on macOS; durability claims apply to Linux.
 - **No authentication or encryption** on the peer port. Deployment relies on private networking and firewall rules (ADR-0006).
-- **Static membership.** The group is formed from the config file; adding or removing members needs M9.
 - **IPv6 member addresses** are formatted as `[addr]:port` but have not been tested with Ratis.
 - **Dependency size.** Ratis and its bundled gRPC/Netty/protobuf add about 20 MB to the node's classpath; protobuf-java adds about 2 MB.
 - **Not yet measured:** commit latency, throughput, failover time, snapshot time.

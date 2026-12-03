@@ -41,7 +41,8 @@ member = 3@node3:7001
 | `data_dir` | yes | Directory for persistent state: the Ratis log and metadata under `ratis/<group-uuid>/`, and state-machine snapshots under `ratis/<group-uuid>/sm/`. Must survive restarts. |
 | `log_level` | no | `trace`, `debug`, `info` (default), `warn` or `error`. |
 | `snapshot_threshold` | no | Applied log entries between automatic state-machine snapshots, 1 to 10^9 (default 10000). Lower values shorten restart replay and let the Raft log be purged sooner, at the cost of more snapshot writes. |
-| `member` | at least one | A cluster member, written `<id>@<host>:<port>`. List **every** member, including this node. The address is what *other* nodes dial, so it can differ from `peer_listen` (for example `0.0.0.0` locally and a DNS name for peers). Repeat the key once per member. IDs and addresses must be unique. |
+| `log_segment_kib` | no | Maximum size of one Raft log segment file, in KiB, 64 to 1048576 (default 8192 = 8 MiB). The log is purged in whole segments after a snapshot, so smaller segments keep the log closer to the snapshot, at the cost of more files. See [operations.md](operations.md#log-retention). |
+| `member` | at least one | A cluster member, written `<id>@<host>:<port>`. List **every** member, including this node. The list is used when the node's storage is formatted; after that, membership changes are made with `dsoc-admin` and stored by Ratis ([operations.md](operations.md#adding-and-removing-nodes)). The address is what *other* nodes dial, so it can differ from `peer_listen` (for example `0.0.0.0` locally and a DNS name for peers). Repeat the key once per member. IDs and addresses must be unique. |
 
 ## Addresses
 

@@ -17,7 +17,9 @@ How the system is tested under faults (ROADMAP M5). Design and alternatives: [AD
 | `ShardMapsTest` (consensus, unit) | in-process | random membership changes, stale tokens | rebalancer invariants after every command; convergence to rendezvous placement |
 | `ShardMapIntegrationTest` (consensus) | Ratis servers in one JVM | silent members, unacknowledged handoffs | expiry no earlier than the duration; handoffs time out after the owner's duration |
 | `ShardingIntegrationTest` (node) | `dsoc-node` processes + in-process workers | a worker crash; a worker join | exactly the crashed worker's shards move; unowned time measured and bounded; ≤ `max_concurrent_moves` handoffs; no overlapping ownership (M8) |
-| `ChaosIntegrationTest` | `dsoc-node` processes in Docker containers | SIGKILL, SIGSTOP pauses, partitions, delay and loss | **linearizability** of the recorded history (through the client API since M6), identical digests, no node died |
+| `MembershipIntegrationTest` (consensus) | Ratis servers in one JVM | membership changes under load, leader removal, full restart | a new member installs a snapshot and converges; the persisted configuration wins |
+| `MembershipProcessIntegrationTest` (node) | `dsoc-node` processes | a fourth node joins under client load; a node is removed | the M9 exit criterion; a removed node exits with status 78 |
+| `ChaosIntegrationTest` | `dsoc-node` processes in Docker containers (3, and 5 in the aggressive scenario) | SIGKILL, SIGSTOP pauses, partitions, delay and loss; aggressive: majority loss, overlapping faults, leader cut off from clients | **linearizability** of the recorded history (through the client API since M6), identical digests, no node died |
 | `LinearizabilityCheckerTest` (chaos, unit) | in-process | — | the checker itself (see below) |
 
 ## Running the chaos tests
@@ -50,7 +52,9 @@ One fault at a time, each healed before the next, with healthy intervals of 0.5�
 | Isolate a random node, or the leader | `iptables -A INPUT -s <peer> -j DROP` on both sides | 1–5 s |
 | Slow network | `tc qdisc ... netem delay D jitter D/2 loss L%` on every node, D = 20–120 ms, L = 0–9 % | 1–5 s |
 
-Clients are never partitioned from nodes. That is deliberate: an isolated leader keeps receiving client requests.
+Clients are never partitioned from nodes in the default schedule. That is deliberate: an isolated leader keeps receiving client requests.
+
+**Aggressive schedule** (`fiveNodesSurviveOverlappingFaultsAndMajorityLoss`, five nodes, ROADMAP M9) adds: killing a majority at once, two node faults at once on different nodes, and cutting the leader off from clients (but not from its peers). The cluster is unavailable while a majority is down; the test requires linearizability and convergence all the same, and a lower rate of progress.
 
 ## What is checked
 
@@ -71,10 +75,9 @@ The lease checker (`LeaseChecker`) has unit tests for each rule, and its own neg
 
 ## Not yet covered
 
-- Several faults at once, losing a majority, and clusters larger than three nodes.
-- Partitions between clients and nodes; client crashes.
+- Partitions that split clients from a majority (only a single node is cut off from clients); client crashes.
 - Clock faults (rate drift, wall-clock jumps). Leases depend only on monotonic clocks advancing at similar rates (ADR-0010); drift is not injected, so the 2 % margin is untested.
-- Disk faults and power loss. SIGKILL leaves the page cache intact, so `fsync` durability is not exercised by any test (see [consensus.md](consensus.md)).
+- Disk faults and power loss. SIGKILL leaves the page cache intact, so `fsync` durability is not exercised by any test (see [consensus.md](consensus.md)). The plan is LazyFS, which drops unsynced writes on demand; Docker here supports the FUSE it needs, but building it was not done (ROADMAP M9).
 - Client-side faults: the client library itself is not crashed or paused mid-command.
 - Determinism: the seed fixes the fault schedule but not timing, so a failing run cannot be replayed exactly.
 
