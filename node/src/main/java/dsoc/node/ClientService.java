@@ -485,6 +485,8 @@ final class ClientService implements AutoCloseable {
             case LEASE_ENDED -> Response.newBuilder().setReleaseLease(
                     ReleaseLeaseResult.newBuilder().setReleased(result.getLeaseEnded().getEnded()));
             case REJECTION -> rejection(result.getRejection());
+            case SHARD_MAP, MEMBERSHIP, SHARD_MAP_CHANGED ->
+                    failure(Error.Code.BAD_REQUEST, "shard maps are not served by the client API yet");
             case KIND_NOT_SET -> failure(Error.Code.UNAVAILABLE, "empty state-machine result");
         };
     }
@@ -525,7 +527,8 @@ final class ClientService implements AutoCloseable {
             case LEASE_HELD -> Response.newBuilder().setAcquireLease(
                     AcquireLeaseResult.newBuilder().setGranted(false).setLease(leaseInfo(rejection.getHolder(), false)));
             case LEASE_NOT_HELD -> Response.newBuilder().setRenewLease(RenewLeaseResult.newBuilder().setRenewed(false));
-            case MALFORMED, CODE_UNSPECIFIED, UNRECOGNIZED -> failure(Error.Code.BAD_REQUEST, rejection.getMessage());
+            case MALFORMED, CODE_UNSPECIFIED, UNRECOGNIZED, UNKNOWN_SHARD_MAP, SHARD_MAP_EXISTS ->
+                    failure(Error.Code.BAD_REQUEST, rejection.getMessage());
         };
     }
 

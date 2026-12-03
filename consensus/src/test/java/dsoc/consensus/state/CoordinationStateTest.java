@@ -549,6 +549,7 @@ class CoordinationStateTest {
             case SESSION_ACK -> "ack";
             case LEASE -> "lease:" + result.getLease().getToken() + ":" + result.getLease().getRenewedAt();
             case LEASE_ENDED -> "ended:" + result.getLeaseEnded().getEnded();
+            case SHARD_MAP, MEMBERSHIP, SHARD_MAP_CHANGED -> "shards"; // Covered by ShardMapsTest.
             case KIND_NOT_SET -> "unset";
         };
     }

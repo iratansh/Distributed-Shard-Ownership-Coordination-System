@@ -1,4 +1,5 @@
-// Replicated state machine messages (ROADMAP M4; client sessions M6; leases M7).
+// Replicated state machine messages (ROADMAP M4; client sessions M6; leases M7;
+// shard maps M8).
 //
 // A Command is the payload of one Raft log entry. Every replica applies the
 // same commands in the same order and must produce the same CommandResult, so
@@ -31,6 +32,13 @@ message Command {
     RenewLease renew_lease = 7;
     ReleaseLease release_lease = 8;
     ExpireLease expire_lease = 9;
+    CreateShardMap create_shard_map = 20;
+    JoinShardMap join_shard_map = 21;
+    RenewMembership renew_membership = 22;
+    LeaveShardMap leave_shard_map = 23;
+    ExpireMember expire_member = 24;
+    AcknowledgeHandoff acknowledge_handoff = 25;
+    ExpireHandoff expire_handoff = 26;
   }
   // The client session and sequence number (M6). When set, the command takes
   // effect at most once per (session_id, sequence): a repeated sequence returns
@@ -91,6 +99,67 @@ message ExpireLease {
   uint64 renewed_at = 3;
 }
 
+// ---------------------------------------------------------- shard maps (M8)
+//
+// A shard map divides a keyspace into shard_count shards and assigns them to
+// member workers by rendezvous hashing (ADR-0011). Membership is a lease: a
+// member joins, renews as its heartbeat, and is expired by the leader's timer.
+// Assignments change only through committed commands, rate-limited by
+// max_concurrent_moves.
+
+// Creates a shard map. Repeating it with the same settings is a no-op.
+message CreateShardMap {
+  string name = 1;
+  uint32 shard_count = 2;            // 1 to 4096
+  uint32 max_concurrent_moves = 3;   // handoffs in progress at once; 0 = shard_count / 8 (at least 1)
+}
+
+// Joins `map` as `member` with a membership lease of `duration_ms`.
+message JoinShardMap {
+  string map = 1;
+  string member = 2;
+  uint64 duration_ms = 3;
+}
+
+// Renews the membership holding `token`; returns the member's assignments.
+message RenewMembership {
+  string map = 1;
+  string member = 2;
+  uint64 token = 3;
+}
+
+// Leaves the map; the member's shards move at once (it has stopped using them).
+message LeaveShardMap {
+  string map = 1;
+  string member = 2;
+  uint64 token = 3;
+}
+
+// Leader only, from its membership timer (like ExpireLease).
+message ExpireMember {
+  string map = 1;
+  string member = 2;
+  uint64 token = 3;
+  uint64 renewed_at = 4;
+}
+
+// The old owner of a HANDING_OFF shard has stopped using it. `token` is the
+// shard's token.
+message AcknowledgeHandoff {
+  string map = 1;
+  uint32 shard = 2;
+  uint64 token = 3;
+}
+
+// Leader only: the old owner did not acknowledge in time. No effect unless
+// the shard is still handing off with this token since `since`.
+message ExpireHandoff {
+  string map = 1;
+  uint32 shard = 2;
+  uint64 token = 3;
+  uint64 since = 4;
+}
+
 // Unconditionally sets a register.
 message RegisterWrite {
   string key = 1;
@@ -113,7 +182,23 @@ message CommandResult {
     SessionAck session_ack = 4;
     Lease lease = 5;             // acquire_lease, renew_lease
     LeaseEnded lease_ended = 6;  // release_lease, expire_lease
+    ShardMapState shard_map = 7;         // create_shard_map
+    Membership membership = 8;           // join_shard_map, renew_membership
+    ShardMapChanged shard_map_changed = 9;  // leave, expire_member, acknowledge/expire_handoff
   }
+}
+
+// A member and its assignments.
+message Membership {
+  string map = 1;
+  uint32 shard_count = 2;
+  MemberLease member = 3;
+  repeated ShardAssignment shards = 4;   // shards this member owns or is handing off
+}
+
+message ShardMapChanged {
+  string map = 1;
+  bool applied = 2;   // false: stale (wrong token, already done)
 }
 
 // A lease as held in the state.
@@ -159,6 +244,8 @@ message Rejection {
     RESOURCE_EXHAUSTED = 6;    // too many open sessions or leases
     LEASE_HELD = 7;            // acquire: held by someone else (token in current_revision)
     LEASE_NOT_HELD = 8;        // renew: the token no longer holds the lease
+    UNKNOWN_SHARD_MAP = 9;
+    SHARD_MAP_EXISTS = 10;     // create with different settings
   }
   Code code = 1;
   string message = 2;
@@ -177,7 +264,12 @@ message Query {
     RegisterRead register_read = 1;
     StateDigestRequest state_digest = 2;
     GetOwner get_owner = 3;
+    GetShardMap get_shard_map = 4;
   }
+}
+
+message GetShardMap {
+  string map = 1;
 }
 
 message GetOwner {
@@ -197,6 +289,7 @@ message QueryResult {
     StateDigest state_digest = 2;
     Rejection rejection = 3;
     Owner owner = 4;
+    ShardMapState shard_map = 5;
   }
 }
 
@@ -219,6 +312,7 @@ message StateDigest {
   uint64 register_count = 3;
   uint64 session_count = 4;
   uint64 lease_count = 5;
+  uint64 shard_map_count = 6;
 }
 
 // --------------------------------------------------------------- snapshots
@@ -231,6 +325,37 @@ message StateSnapshot {
   repeated SessionEntry sessions = 3;
   uint64 cluster_time_ms = 4;
   repeated Lease leases = 5;   // sorted by resource
+  repeated ShardMapState shard_maps = 6;   // sorted by name
+}
+
+message ShardMapState {
+  string name = 1;
+  uint32 shard_count = 2;
+  uint32 max_concurrent_moves = 3;
+  repeated MemberLease members = 4;       // sorted by member
+  repeated ShardAssignment shards = 5;    // one per shard, in shard order
+  uint64 moves = 6;                       // completed ownership changes, for metrics
+}
+
+message MemberLease {
+  string member = 1;
+  uint64 token = 2;          // log index of the join
+  uint64 duration_ms = 3;
+  uint64 renewed_at = 4;     // log index of the join or the last renewal
+}
+
+message ShardAssignment {
+  enum State {
+    UNASSIGNED = 0;    // no members
+    OWNED = 1;
+    HANDING_OFF = 2;   // `owner` must stop and acknowledge; `target` takes over
+  }
+  uint32 shard = 1;
+  State state = 2;
+  string owner = 3;
+  uint64 token = 4;    // fencing token: log index of the grant to `owner`
+  string target = 5;   // HANDING_OFF only
+  uint64 since = 6;    // log index of the last state change
 }
 
 message SessionEntry {

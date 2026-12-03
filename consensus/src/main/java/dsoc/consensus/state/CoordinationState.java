@@ -25,6 +25,7 @@ import dsoc.protocol.statemachine.v1.SessionAck;
 import dsoc.protocol.statemachine.v1.SessionEntry;
 import dsoc.protocol.statemachine.v1.SessionOpened;
 import dsoc.protocol.statemachine.v1.SessionRef;
+import dsoc.protocol.statemachine.v1.ShardMapState;
 import dsoc.protocol.statemachine.v1.StateDigest;
 import dsoc.protocol.statemachine.v1.StateSnapshot;
 import java.nio.ByteBuffer;
@@ -125,6 +126,7 @@ public final class CoordinationState {
     private final TreeMap<String, Register> registers = new TreeMap<>();
     private final TreeMap<Long, Session> sessions = new TreeMap<>();
     private final TreeMap<String, Lease> leases = new TreeMap<>();
+    private final ShardMaps shardMaps = new ShardMaps();
     // Sessions ordered by expiry time, then ID, for expiring them in order.
     private final TreeSet<Session> byExpiry = new TreeSet<>(
             Comparator.comparingLong(Session::expiresAtMs).thenComparingLong(session -> session.id));
@@ -156,6 +158,20 @@ public final class CoordinationState {
     /** Every held lease, sorted by resource. */
     public List<Lease> leases() {
         return List.copyOf(leases.values());
+    }
+
+    public int shardMapCount() {
+        return shardMaps.count();
+    }
+
+    /** The shard map {@code name}, if it exists. */
+    public Optional<ShardMapState> shardMap(String name) {
+        return shardMaps.get(name);
+    }
+
+    /** Every shard map, sorted by name. */
+    public List<ShardMapState> shardMaps() {
+        return shardMaps.all();
     }
 
     /** The largest command time seen so far (ms since the epoch), or 0. */
@@ -242,6 +258,13 @@ public final class CoordinationState {
             case RENEW_LEASE -> renew(index, command.getRenewLease());
             case RELEASE_LEASE -> release(command.getReleaseLease());
             case EXPIRE_LEASE -> expire(command.getExpireLease());
+            case CREATE_SHARD_MAP -> shardMaps.create(index, command.getCreateShardMap());
+            case JOIN_SHARD_MAP -> shardMaps.join(index, command.getJoinShardMap());
+            case RENEW_MEMBERSHIP -> shardMaps.renew(index, command.getRenewMembership());
+            case LEAVE_SHARD_MAP -> shardMaps.leave(index, command.getLeaveShardMap());
+            case EXPIRE_MEMBER -> shardMaps.expireMember(index, command.getExpireMember());
+            case ACKNOWLEDGE_HANDOFF -> shardMaps.acknowledge(index, command.getAcknowledgeHandoff());
+            case EXPIRE_HANDOFF -> shardMaps.expireHandoff(index, command.getExpireHandoff());
             default -> throw new IllegalStateException("not a register or lease command: " + command.getKindCase());
         };
     }
@@ -387,6 +410,12 @@ public final class CoordinationState {
                 }
                 yield QueryResult.newBuilder().setOwner(owner).build();
             }
+            case GET_SHARD_MAP -> shardMaps.get(decoded.getGetShardMap().getMap())
+                    .map(map -> QueryResult.newBuilder().setShardMap(map).build())
+                    .orElseGet(() -> QueryResult.newBuilder()
+                            .setRejection(rejection(Rejection.Code.UNKNOWN_SHARD_MAP,
+                                    "no shard map " + decoded.getGetShardMap().getMap(), 0))
+                            .build());
             case KIND_NOT_SET -> QueryResult.newBuilder()
                     .setRejection(rejection(Rejection.Code.MALFORMED, "query has no recognized kind", 0))
                     .build();
@@ -413,6 +442,7 @@ public final class CoordinationState {
                     .setLastResult(session.lastResult));
         }
         snapshot.addAllLeases(leases.values());
+        snapshot.addAllShardMaps(shardMaps.all());
         return snapshot.build();
     }
 
@@ -470,6 +500,7 @@ public final class CoordinationState {
             state.leases.put(lease.getResource(), lease);
             previousResource = lease.getResource();
         }
+        state.shardMaps.restore(snapshot.getShardMapsList(), state.lastCommandIndex);
         String previousKey = null;
         for (final RegisterEntry entry : snapshot.getRegistersList()) {
             if (previousKey != null && previousKey.compareTo(entry.getKey()) >= 0) {
@@ -499,6 +530,7 @@ public final class CoordinationState {
                 .setRegisterCount(registers.size())
                 .setSessionCount(sessions.size())
                 .setLeaseCount(leases.size())
+                .setShardMapCount(shardMaps.count())
                 .build();
     }
 
