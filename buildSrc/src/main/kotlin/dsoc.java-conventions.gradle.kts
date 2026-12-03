@@ -42,6 +42,9 @@ testing {
 tasks.withType<Test>().configureEach {
     // Assertions guard loop-thread confinement and other invariants.
     jvmArgs("-ea")
+    // Ratis's shaded Netty still calls sun.misc.Unsafe memory-access methods,
+    // which JDK 25 warns about. Allowed explicitly; see ADR-0005.
+    jvmArgs("--sun-misc-unsafe-memory-access=allow")
     systemProperty("dsoc.sourceDir", rootDir.absolutePath)
     testLogging {
         events("failed", "skipped")

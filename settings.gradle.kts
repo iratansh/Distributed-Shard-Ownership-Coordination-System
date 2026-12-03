@@ -1,3 +1,3 @@
 rootProject.name = "dsoc"
 
-include("core", "networking", "node", "tools")
+include("core", "networking", "consensus", "node", "tools")

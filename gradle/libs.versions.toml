@@ -1,0 +1,13 @@
+# Versions of external libraries. Keep this list short: every entry is a
+# dependency to justify (AGENTS.md §3).
+
+[versions]
+ratis = "3.3.1"   # ADR-0005
+slf4j = "2.0.18"  # the SLF4J API version Ratis 3.3.1 is built against
+
+[libraries]
+ratis-server = { module = "org.apache.ratis:ratis-server", version.ref = "ratis" }
+ratis-grpc = { module = "org.apache.ratis:ratis-grpc", version.ref = "ratis" }
+ratis-client = { module = "org.apache.ratis:ratis-client", version.ref = "ratis" }
+ratis-metrics-default = { module = "org.apache.ratis:ratis-metrics-default", version.ref = "ratis" }
+slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
