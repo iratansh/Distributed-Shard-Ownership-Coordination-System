@@ -30,7 +30,10 @@ import org.apache.ratis.util.TimeDuration;
 final class NodeProcesses implements AutoCloseable {
 
     private final Path dir;
-    private final int size;
+    private final String clusterId = "it-" + UUID.randomUUID();
+    private final String extraConfig;
+    private final StringBuilder members = new StringBuilder();
+    private int size;
     private final Map<Long, Process> processes = new HashMap<>();
     private final Map<Long, Path> launchLogs = new HashMap<>();
     private final List<RaftClient> clients = new ArrayList<>();
@@ -41,25 +44,46 @@ final class NodeProcesses implements AutoCloseable {
     }
 
     NodeProcesses(Path dir, int size, long snapshotThreshold) throws IOException {
+        this(dir, size, "snapshot_threshold = " + snapshotThreshold + "\n");
+    }
+
+    /** @param extraConfig configuration lines added to every node's file */
+    NodeProcesses(Path dir, int size, String extraConfig) throws IOException {
         this.dir = dir;
         this.size = size;
-        final String clusterId = "it-" + UUID.randomUUID();
+        this.extraConfig = extraConfig;
         final int[] ports = freePorts(2 * size);
-        final StringBuilder members = new StringBuilder();
         for (int id = 1; id <= size; id++) {
             members.append("member = ").append(id).append("@127.0.0.1:").append(ports[id - 1]).append('\n');
         }
         for (int id = 1; id <= size; id++) {
-            final String config = "node_id = " + id + "\n"
-                    + "cluster_id = " + clusterId + "\n"
-                    + "peer_listen = 127.0.0.1:" + ports[id - 1] + "\n"
-                    + "client_listen = 127.0.0.1:" + ports[size + id - 1] + "\n"
-                    + "data_dir = " + dir.resolve("data" + id) + "\n"
-                    + "log_level = info\n"
-                    + "snapshot_threshold = " + snapshotThreshold + "\n"
-                    + members;
-            Files.writeString(configPath(id), config);
+            writeConfig(id, ports[id - 1], ports[size + id - 1]);
         }
+    }
+
+    /**
+     * Writes the configuration of a new node that is not yet a member: it lists the existing
+     * members and itself, as for a node joining the cluster. Returns its ID; start it with
+     * {@code format}, then add it with {@code MembershipAdmin}.
+     */
+    synchronized long addNodeConfig() throws IOException {
+        final long id = ++size;
+        final int[] ports = freePorts(2);
+        members.append("member = ").append(id).append("@127.0.0.1:").append(ports[0]).append('\n');
+        writeConfig(id, ports[0], ports[1]);
+        return id;
+    }
+
+    private void writeConfig(long id, int peerPort, int clientPort) throws IOException {
+        final String config = "node_id = " + id + "\n"
+                + "cluster_id = " + clusterId + "\n"
+                + "peer_listen = 127.0.0.1:" + peerPort + "\n"
+                + "client_listen = 127.0.0.1:" + clientPort + "\n"
+                + "data_dir = " + dir.resolve("data" + id) + "\n"
+                + "log_level = info\n"
+                + extraConfig
+                + members;
+        Files.writeString(configPath(id), config);
     }
 
     Path configPath(long nodeId) {

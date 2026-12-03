@@ -83,6 +83,11 @@ final class NodeRuntime implements AutoCloseable {
         return consensus.stoppedUnexpectedly();
     }
 
+    /** Whether this node's last known group configuration no longer includes it. */
+    boolean removedFromGroup() {
+        return !consensus.isMember();
+    }
+
     /** Stops every component. Idempotent. */
     @Override
     public void close() {

@@ -227,6 +227,21 @@ public final class ConsensusServer implements AutoCloseable {
         }
     }
 
+    /**
+     * Whether this node is in its member's latest known group configuration. False once the
+     * node has been removed from the group (ROADMAP M9). Also true when the member cannot be
+     * read, so that a failure is not mistaken for a removal.
+     */
+    public boolean isMember() {
+        try {
+            // Current peers: in a joint configuration, the new member set (a removed node is not in it).
+            return server.getDivision(groupId).getRaftConf().getCurrentPeers().stream()
+                    .anyMatch(peer -> peer.getId().equals(server.getId()));
+        } catch (IOException | RuntimeException e) {
+            return true;
+        }
+    }
+
     /** First index still in this member's Raft log; entries before it were purged after a snapshot. */
     public long logStartIndex() throws IOException {
         return server.getDivision(groupId).getRaftLog().getStartIndex();

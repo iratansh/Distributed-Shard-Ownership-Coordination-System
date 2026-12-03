@@ -29,11 +29,15 @@ public final class Main {
 
             Runs until SIGTERM or SIGINT, then shuts down cleanly. Exits with status 70 if
             this node's Raft member stops on its own (for example after a disk error), so
-            that a supervisor can restart it.
+            that a supervisor can restart it, and with status 78 if this node was removed
+            from the group (do not restart it). See docs/operations.md.
             """;
 
     /** Exit status when the Raft member stopped without a shutdown request (EX_SOFTWARE). */
     static final int EXIT_MEMBER_FAILED = 70;
+
+    /** Exit status when this node was removed from the group: do not restart it (EX_CONFIG). */
+    static final int EXIT_REMOVED = 78;
 
     private Main() {}
 
@@ -115,9 +119,14 @@ public final class Main {
             Thread.currentThread().interrupt();
         }
         if (failure.get() != null) {
-            log.error("exiting: {}", failure.get());
+            final boolean removed = runtime.removedFromGroup();
+            if (removed) {
+                log.error("exiting: this node was removed from the group; stop it and clear its storage, do not restart it");
+            } else {
+                log.error("exiting: {}", failure.get());
+            }
             runtime.close();
-            return EXIT_MEMBER_FAILED;
+            return removed ? EXIT_REMOVED : EXIT_MEMBER_FAILED;
         }
         return 0;
     }
