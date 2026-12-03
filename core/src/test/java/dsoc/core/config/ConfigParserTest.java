@@ -217,9 +217,10 @@ class ConfigParserTest {
         assertEquals(List.of("/nonexistent/dsoc.conf: cannot open file"), e.errors());
     }
 
-    @Test
-    void shippedLocalClusterConfigsAreValid() throws ConfigException {
-        final Path dir = Path.of(System.getProperty("dsoc.sourceDir"), "deployment", "configs", "local-3node");
+    @ParameterizedTest
+    @ValueSource(strings = {"local-3node", "localhost-3node"})
+    void shippedLocalClusterConfigsAreValid(String name) throws ConfigException {
+        final Path dir = Path.of(System.getProperty("dsoc.sourceDir"), "deployment", "configs", name);
         for (long id = 1; id <= 3; id++) {
             final NodeConfig config = ConfigParser.load(dir.resolve("node" + id + ".conf"));
             assertEquals(id, config.nodeId());

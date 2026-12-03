@@ -1,5 +1,6 @@
 package dsoc.node;
 
+import dsoc.consensus.logging.RatisLogging;
 import dsoc.core.config.ClusterMember;
 import dsoc.core.config.ConfigException;
 import dsoc.core.config.ConfigParser;
@@ -8,18 +9,24 @@ import dsoc.core.logging.LogLevel;
 import dsoc.core.logging.LogSink;
 import dsoc.core.logging.Logger;
 import dsoc.core.logging.StderrSink;
+import java.io.IOException;
 import java.nio.file.Path;
+import java.util.concurrent.CountDownLatch;
 
-/** Entry point for a cluster node: {@code dsoc-node --config <path>}. */
+/** Entry point for a cluster node: {@code dsoc-node --config <path> [--format]}. */
 public final class Main {
 
     private static final String USAGE =
             """
-            Usage: dsoc-node --config <path>
+            Usage: dsoc-node --config <path> [--format]
 
             Options:
               --config <path>  Node configuration file (see docs/configuration.md)
+              --format         Create this node's Raft storage. Use only on the first start
+                               of a node joining a brand-new cluster (see docs/consensus.md).
               -h, --help       Show this help
+
+            Runs until SIGTERM or SIGINT, then shuts down cleanly.
             """;
 
     private Main() {}
@@ -30,6 +37,7 @@ public final class Main {
 
     static int run(String[] args) {
         Path configPath = null;
+        boolean format = false;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "-h", "--help" -> {
@@ -43,6 +51,7 @@ public final class Main {
                     }
                     configPath = Path.of(args[++i]);
                 }
+                case "--format" -> format = true;
                 default -> {
                     System.err.print(USAGE);
                     return 2;
@@ -65,7 +74,35 @@ public final class Main {
             return 1;
         }
 
-        final Logger log = new Logger(sink, config.logLevel(), "node" + config.nodeId());
+        final String component = "node" + config.nodeId();
+        final Logger log = new Logger(sink, config.logLevel(), component);
+        RatisLogging.install(sink, config.logLevel(), component);
+        logConfiguration(log, configPath, config);
+
+        final NodeRuntime runtime;
+        try {
+            runtime = NodeRuntime.start(config, format, log);
+        } catch (IOException | RuntimeException e) {
+            log.error("failed to start: {}", e.getMessage());
+            return 1;
+        }
+
+        // SIGTERM/SIGINT run the shutdown hook, which stops the node. The JVM then exits with
+        // 128 + signal number (143 for SIGTERM), as is conventional.
+        final CountDownLatch stopped = new CountDownLatch(1);
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            runtime.close();
+            stopped.countDown();
+        }, "dsoc-shutdown"));
+        try {
+            stopped.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return 0;
+    }
+
+    private static void logConfiguration(Logger log, Path configPath, NodeConfig config) {
         log.info("loaded configuration from {}", configPath);
         log.info(
                 "cluster_id={} peer_listen={} client_listen={} data_dir={}",
@@ -80,10 +117,5 @@ public final class Main {
                     member.peerAddress(),
                     member.id() == config.nodeId() ? " (self)" : "");
         }
-
-        // The node runtime (networking, membership, consensus) arrives in later
-        // milestones. For now the binary validates configuration and exits.
-        log.warn("node runtime not implemented yet; exiting");
-        return 0;
     }
 }
