@@ -5,14 +5,23 @@ import dsoc.consensus.state.CoordinationState;
 import dsoc.core.logging.Logger;
 import dsoc.protocol.statemachine.v1.Command;
 import dsoc.protocol.statemachine.v1.CommandResult;
+import dsoc.protocol.statemachine.v1.ExpireHandoff;
+import dsoc.protocol.statemachine.v1.ExpireLease;
+import dsoc.protocol.statemachine.v1.ExpireMember;
 import dsoc.protocol.statemachine.v1.Lease;
+import dsoc.protocol.statemachine.v1.MemberLease;
+import dsoc.protocol.statemachine.v1.ShardAssignment;
+import dsoc.protocol.statemachine.v1.ShardMapState;
 import dsoc.protocol.statemachine.v1.QueryResult;
 import dsoc.protocol.statemachine.v1.StateSnapshot;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -56,9 +65,10 @@ import org.apache.ratis.util.LifeCycle;
  * {@code RUNNING} again after {@link #reinitialize}. Without this, Ratis's apply thread fails its
  * precondition after an install and the member shuts down.
  *
- * <p>Leases: while this member is the leader, a {@link LeaseKeeper} times every lease and submits
- * {@code ExpireLease} commands through this member's Raft server (ADR-0010). After applying a
- * lease command, the state machine tells the keeper the resource's current lease.
+ * <p>Expiry: while this member is the leader, a {@link LeaseKeeper} times every lease, shard map
+ * membership and shard handoff, and submits their expiry commands through this member's Raft
+ * server (ADR-0010, ADR-0011). After applying a command that touched a lease or a shard map, the
+ * state machine tells the keeper that group's current timed entries.
  */
 public final class CoordinationStateMachine extends BaseStateMachine {
 
@@ -139,6 +149,8 @@ public final class CoordinationStateMachine extends BaseStateMachine {
         final CommandResult result;
         final String leaseResource;
         final Optional<Lease> lease;
+        final String shardMapName;
+        final Optional<ShardMapState> shardMap;
         lock.writeLock().lock();
         try {
             result = state.apply(
@@ -148,12 +160,20 @@ public final class CoordinationStateMachine extends BaseStateMachine {
                     : result.hasLeaseEnded() ? result.getLeaseEnded().getResource()
                     : null;
             lease = leaseResource == null ? Optional.empty() : state.lease(leaseResource);
+            shardMapName = result.hasShardMap() ? result.getShardMap().getName()
+                    : result.hasMembership() ? result.getMembership().getMap()
+                    : result.hasShardMapChanged() ? result.getShardMapChanged().getMap()
+                    : null;
+            shardMap = shardMapName == null ? Optional.empty() : state.shardMap(shardMapName);
         } finally {
             lock.writeLock().unlock();
         }
         if (leaseResource != null) {
-            leaseKeeper.leaseChanged(leaseResource, lease);
+            leaseKeeper.changed(leaseGroup(leaseResource), lease.map(CoordinationStateMachine::timed).stream().toList());
             leaseListener.leaseChanged(leaseResource, lease, entry.getIndex());
+        }
+        if (shardMap.isPresent()) {
+            leaseKeeper.changed(shardGroup(shardMapName), timed(shardMap.get()));
         }
         return CompletableFuture.completedFuture(toMessage(result.toByteArray()));
     }
@@ -202,7 +222,7 @@ public final class CoordinationStateMachine extends BaseStateMachine {
     /** This member is now the leader and has committed an entry in its term. */
     @Override
     public void notifyLeaderReady() {
-        leaseKeeper.becameLeader(this::leases);
+        leaseKeeper.becameLeader(this::timedEntries);
     }
 
     @Override
@@ -242,9 +262,88 @@ public final class CoordinationStateMachine extends BaseStateMachine {
         }
     }
 
-    /** How many leases this member's keeper is timing (0 unless it is the leader). For tests. */
+    /**
+     * How many leases, memberships and handoffs this member's keeper is timing (0 unless it is the
+     * leader). For tests.
+     */
     public CompletableFuture<Integer> timedLeases() {
-        return leaseKeeper.timedLeases();
+        return leaseKeeper.timedCount();
+    }
+
+    /** The shard map {@code name} as applied on this replica (not linearizable). */
+    public Optional<ShardMapState> localShardMap(String name) {
+        lock.readLock().lock();
+        try {
+            return state.shardMap(name);
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    // ------------------------------------------------------------------ timed entries
+
+    private List<LeaseKeeper.Timed> timedEntries() {
+        final List<LeaseKeeper.Timed> entries = new ArrayList<>();
+        lock.readLock().lock();
+        try {
+            state.leases().forEach(lease -> entries.add(timed(lease)));
+            state.shardMaps().forEach(map -> entries.addAll(timed(map)));
+        } finally {
+            lock.readLock().unlock();
+        }
+        return entries;
+    }
+
+    private static String leaseGroup(String resource) {
+        return "lease:" + resource;
+    }
+
+    private static String shardGroup(String map) {
+        return "shards:" + map;
+    }
+
+    private static LeaseKeeper.Timed timed(Lease lease) {
+        return new LeaseKeeper.Timed(
+                leaseGroup(lease.getResource()), lease.getResource(), lease.getToken(), lease.getRenewedAt(),
+                lease.getDurationMs(),
+                Command.newBuilder().setExpireLease(ExpireLease.newBuilder()
+                        .setResource(lease.getResource())
+                        .setToken(lease.getToken())
+                        .setRenewedAt(lease.getRenewedAt())).build());
+    }
+
+    /**
+     * A shard map's memberships, and its handoffs. A handoff's deadline is the old owner's
+     * membership duration after the handoff started: an owner that learned it still owned the
+     * shard from a renewal sent before the handoff began has stopped by then (ADR-0011).
+     */
+    private static List<LeaseKeeper.Timed> timed(ShardMapState map) {
+        final String group = shardGroup(map.getName());
+        final List<LeaseKeeper.Timed> entries = new ArrayList<>();
+        final Map<String, Long> durations = new HashMap<>();
+        for (final MemberLease member : map.getMembersList()) {
+            durations.put(member.getMember(), member.getDurationMs());
+            entries.add(new LeaseKeeper.Timed(
+                    group, "member:" + member.getMember(), member.getToken(), member.getRenewedAt(), member.getDurationMs(),
+                    Command.newBuilder().setExpireMember(ExpireMember.newBuilder()
+                            .setMap(map.getName())
+                            .setMember(member.getMember())
+                            .setToken(member.getToken())
+                            .setRenewedAt(member.getRenewedAt())).build()));
+        }
+        for (final ShardAssignment shard : map.getShardsList()) {
+            if (shard.getState() == ShardAssignment.State.HANDING_OFF) {
+                entries.add(new LeaseKeeper.Timed(
+                        group, "handoff:" + shard.getShard(), shard.getToken(), shard.getSince(),
+                        durations.getOrDefault(shard.getOwner(), CoordinationState.MAX_LEASE_MS),
+                        Command.newBuilder().setExpireHandoff(ExpireHandoff.newBuilder()
+                                .setMap(map.getName())
+                                .setShard(shard.getShard())
+                                .setToken(shard.getToken())
+                                .setSince(shard.getSince())).build()));
+            }
+        }
+        return entries;
     }
 
     /** Submits a command through this member's Raft server; completes with its applied result. */

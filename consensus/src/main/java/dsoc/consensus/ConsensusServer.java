@@ -5,12 +5,16 @@ import dsoc.core.logging.Logger;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.apache.ratis.conf.RaftProperties;
+import org.apache.ratis.proto.RaftProtos.RoleInfoProto;
+import org.apache.ratis.proto.RaftProtos.ServerRpcProto;
 import org.apache.ratis.protocol.ClientId;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientReply;
@@ -165,6 +169,61 @@ public final class ConsensusServer implements AutoCloseable {
             return server.submitClientRequestAsync(request);
         } catch (IOException | RuntimeException e) {
             return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    /**
+     * How recently a peer was heard from, as this member sees it: on the leader, each follower's
+     * last reply; on a follower, the leader's last request. Failure <em>suspicion</em> only: a
+     * large value means slow or unreachable, not crashed (ADR-0011, ROADMAP D5).
+     *
+     * @param nodeId the peer
+     * @param lastContactMs milliseconds since the last successful exchange
+     */
+    public record PeerContact(long nodeId, long lastContactMs) {}
+
+    /**
+     * This member's view of the group (not linearizable; for monitoring and diagnosis).
+     *
+     * @param nodeId this node
+     * @param role {@code LEADER}, {@code FOLLOWER}, {@code CANDIDATE} or another Ratis role
+     * @param term the current term
+     * @param leaderId the leader this member knows of, or 0
+     * @param appliedIndex the last log index applied to the state machine
+     * @param contacts per-peer contact times (followers, on the leader; the leader, on a follower)
+     */
+    public record Status(long nodeId, String role, long term, long leaderId, long appliedIndex, List<PeerContact> contacts) {}
+
+    /** This member's role, term, leader and per-peer contact times. */
+    public Status status() throws IOException {
+        final DivisionInfo info = info();
+        final RoleInfoProto role = info.getRoleInfoProto();
+        final List<PeerContact> contacts = new ArrayList<>();
+        if (role.hasLeaderInfo()) {
+            for (final ServerRpcProto follower : role.getLeaderInfo().getFollowerInfoList()) {
+                contacts.add(contact(follower));
+            }
+        } else if (role.hasFollowerInfo() && role.getFollowerInfo().hasLeaderInfo()) {
+            contacts.add(contact(role.getFollowerInfo().getLeaderInfo()));
+        }
+        return new Status(
+                parseNodeId(server.getId().toString()),
+                role.getRole().name(),
+                info.getCurrentTerm(),
+                info.getLeaderId() == null ? 0 : parseNodeId(info.getLeaderId().toString()),
+                info.getLastAppliedIndex(),
+                List.copyOf(contacts));
+    }
+
+    private static PeerContact contact(ServerRpcProto peer) {
+        return new PeerContact(parseNodeId(peer.getId().getId().toStringUtf8()), peer.getLastRpcElapsedTimeMs());
+    }
+
+    private static long parseNodeId(String peerId) {
+        try {
+            return Long.parseLong(peerId);
+        } catch (NumberFormatException e) {
+            return 0;
         }
     }
 

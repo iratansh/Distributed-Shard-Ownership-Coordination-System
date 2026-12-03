@@ -3,9 +3,14 @@ package dsoc.consensus;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.MessageLite;
+import dsoc.protocol.statemachine.v1.AcknowledgeHandoff;
 import dsoc.protocol.statemachine.v1.AcquireLease;
 import dsoc.protocol.statemachine.v1.Command;
+import dsoc.protocol.statemachine.v1.CreateShardMap;
 import dsoc.protocol.statemachine.v1.GetOwner;
+import dsoc.protocol.statemachine.v1.GetShardMap;
+import dsoc.protocol.statemachine.v1.JoinShardMap;
+import dsoc.protocol.statemachine.v1.LeaveShardMap;
 import dsoc.protocol.statemachine.v1.CommandResult;
 import dsoc.protocol.statemachine.v1.Query;
 import dsoc.protocol.statemachine.v1.QueryResult;
@@ -14,6 +19,7 @@ import dsoc.protocol.statemachine.v1.RegisterRead;
 import dsoc.protocol.statemachine.v1.RegisterWrite;
 import dsoc.protocol.statemachine.v1.ReleaseLease;
 import dsoc.protocol.statemachine.v1.RenewLease;
+import dsoc.protocol.statemachine.v1.RenewMembership;
 import dsoc.protocol.statemachine.v1.StateDigestRequest;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
@@ -66,6 +72,35 @@ public final class CoordinationMessages {
 
     public static Message getOwner(String resource) {
         return toMessage(Query.newBuilder().setGetOwner(GetOwner.newBuilder().setResource(resource)).build());
+    }
+
+    public static Message createShardMap(String name, int shardCount, int maxConcurrentMoves) {
+        return toMessage(Command.newBuilder().setCreateShardMap(CreateShardMap.newBuilder()
+                .setName(name).setShardCount(shardCount).setMaxConcurrentMoves(maxConcurrentMoves)).build());
+    }
+
+    public static Message joinShardMap(String map, String member, long durationMs) {
+        return toMessage(Command.newBuilder().setJoinShardMap(
+                JoinShardMap.newBuilder().setMap(map).setMember(member).setDurationMs(durationMs)).build());
+    }
+
+    public static Message renewMembership(String map, String member, long token) {
+        return toMessage(Command.newBuilder().setRenewMembership(
+                RenewMembership.newBuilder().setMap(map).setMember(member).setToken(token)).build());
+    }
+
+    public static Message leaveShardMap(String map, String member, long token) {
+        return toMessage(Command.newBuilder().setLeaveShardMap(
+                LeaveShardMap.newBuilder().setMap(map).setMember(member).setToken(token)).build());
+    }
+
+    public static Message acknowledgeHandoff(String map, int shard, long token) {
+        return toMessage(Command.newBuilder().setAcknowledgeHandoff(
+                AcknowledgeHandoff.newBuilder().setMap(map).setShard(shard).setToken(token)).build());
+    }
+
+    public static Message getShardMap(String map) {
+        return toMessage(Query.newBuilder().setGetShardMap(GetShardMap.newBuilder().setMap(map)).build());
     }
 
     public static Message read(String key) {

@@ -318,4 +318,32 @@ class ConsensusServerIntegrationTest {
             return CompletableFuture.completedFuture(Message.EMPTY);
         }
     }
+
+    /** Membership and failure suspicion from Ratis (ROADMAP M8): contact times grow for a stopped peer. */
+    @Test
+    void theLeaderReportsHowRecentlyEachFollowerWasHeardFrom() throws Exception {
+        try (LocalCluster cluster = new LocalCluster(dataRoot, 3)) {
+            cluster.startAll(true);
+            final RaftClient client = cluster.client();
+            write(client, "k", "v");
+            final long leader = cluster.awaitLeader();
+            eventually("the leader hears from both followers", () -> {
+                final ConsensusServer.Status status = cluster.server(leader).status();
+                return status.role().equals("LEADER") && status.contacts().size() == 2
+                        && status.contacts().stream().allMatch(c -> c.lastContactMs() < 1_000);
+            });
+            final long follower = leader % 3 + 1;
+            final ConsensusServer.Status followerView = cluster.server(follower).status();
+            assertEquals("FOLLOWER", followerView.role());
+            assertEquals(leader, followerView.leaderId());
+            assertEquals(List.of(leader), followerView.contacts().stream().map(ConsensusServer.PeerContact::nodeId).toList());
+
+            cluster.stop(follower);
+            eventually("the stopped follower's contact time grows", () -> cluster.server(leader).status().contacts().stream()
+                    .anyMatch(c -> c.nodeId() == follower && c.lastContactMs() > 2_000));
+            final long other = cluster.running().stream().filter(id -> id != leader).findFirst().orElseThrow();
+            assertTrue(cluster.server(leader).status().contacts().stream()
+                    .anyMatch(c -> c.nodeId() == other && c.lastContactMs() < 1_000), "the live follower is still heard from");
+        }
+    }
 }

@@ -3,12 +3,9 @@ package dsoc.consensus;
 import dsoc.core.logging.Logger;
 import dsoc.protocol.statemachine.v1.Command;
 import dsoc.protocol.statemachine.v1.CommandResult;
-import dsoc.protocol.statemachine.v1.ExpireLease;
-import dsoc.protocol.statemachine.v1.Lease;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -19,25 +16,30 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * Decides lease expiry on the leader (ROADMAP M7, ADR-0010).
+ * Decides expiry on the leader (ROADMAP M7–M8, ADR-0010, ADR-0011): of resource leases, of shard
+ * map memberships, and of shard handoffs the old owner did not acknowledge.
  *
- * <p>The replicated state never expires a lease by itself. While this node is the leader, the
- * keeper runs a timer for every lease, measured with {@link System#nanoTime()} (monotonic), and
- * when one runs out it submits an {@code ExpireLease} command naming the token and the renewal the
- * timer was started from. If the lease was renewed or re-granted in the meantime, the command has
- * no effect.
+ * <p>The replicated state never expires anything by itself. While this node is the leader, the
+ * keeper runs a timer for every timed entry, measured with {@link System#nanoTime()} (monotonic),
+ * and when one runs out it submits the entry's expiry command, which names the token and the
+ * renewal the timer was started from. If the entry was renewed or replaced in the meantime, the
+ * command has no effect.
  *
  * <ul>
  *   <li>A timer starts when the keeper learns of a grant or renewal, which is after the leader
- *       applied it, which is after the holder sent its request. So the leader never expires a
- *       lease earlier than the holder's own deadline, given bounded clock-rate drift.
+ *       applied it, which is after the holder sent its request. So the leader never expires an
+ *       entry earlier than the holder's own deadline, given bounded clock-rate drift.
  *   <li>A new leader cannot know how recently its predecessor saw a renewal, so when it becomes
- *       ready it starts every lease's timer from scratch: it waits out a full duration before
- *       expiring anything.
+ *       ready it starts every timer from scratch: it waits out a full duration before expiring
+ *       anything.
  *   <li>A deposed leader's expiry commands cannot commit.
  * </ul>
  *
  * Expiring later than necessary is always safe; only liveness suffers.
+ *
+ * <p>Entries come in <em>groups</em> (one resource lease; or one shard map's memberships and
+ * handoffs). After applying a command, the state machine reports a group's current entries and the
+ * keeper reconciles: unchanged entries keep their timers, changed ones restart, removed ones stop.
  *
  * <p>Thread-safe: every method hands work to a single executor thread, which owns all state.
  */
@@ -46,16 +48,31 @@ final class LeaseKeeper implements AutoCloseable {
     /** Retry delay when an expiry command could not be submitted or committed. */
     static final long RETRY_MS = 500;
 
+    /**
+     * Something with a deadline.
+     *
+     * @param group the group it belongs to
+     * @param key unique within the group
+     * @param token identifies the grant
+     * @param renewedAt identifies the renewal the deadline counts from
+     * @param durationMs time from the renewal to expiry
+     * @param expire the command that ends it, if still at this token and renewal
+     */
+    record Timed(String group, String key, long token, long renewedAt, long durationMs, Command expire) {}
+
     private final Function<Command, CompletableFuture<CommandResult>> submit;
     private final Logger log;
     private final ScheduledExecutorService executor;
 
-    // Executor thread only.
+    // Executor thread only: group -> key -> running timer.
     private boolean leader;
-    private final Map<String, Timer> timers = new HashMap<>();
+    private final Map<String, Map<String, Timer>> groups = new HashMap<>();
 
-    /** A running timer for one lease state (token and renewal). */
-    private record Timer(long token, long renewedAt, ScheduledFuture<?> future) {}
+    private record Timer(Timed entry, ScheduledFuture<?> future) {
+        boolean sameAs(Timed other) {
+            return entry.token() == other.token() && entry.renewedAt() == other.renewedAt();
+        }
+    }
 
     /** @param submit submits a command through Raft; the future completes with its result */
     LeaseKeeper(Function<Command, CompletableFuture<CommandResult>> submit, Logger log) {
@@ -69,57 +86,59 @@ final class LeaseKeeper implements AutoCloseable {
     }
 
     /**
-     * This node became the ready leader. {@code leases} is read on the keeper thread, so changes
-     * applied after the read arrive through {@link #leaseChanged} afterwards.
+     * This node became the ready leader. {@code entries} is read on the keeper thread, so changes
+     * applied after the read arrive through {@link #changed} afterwards.
      */
-    void becameLeader(Supplier<List<Lease>> leases) {
+    void becameLeader(Supplier<List<Timed>> entries) {
         run(() -> {
             leader = true;
             cancelAll();
-            final List<Lease> current = leases.get();
-            for (final Lease lease : current) {
-                start(lease);
+            final List<Timed> current = entries.get();
+            for (final Timed entry : current) {
+                start(entry);
             }
-            log.info("leader: timing {} lease(s) from now", current.size());
+            log.info("leader: timing {} lease(s), membership(s) and handoff(s) from now", current.size());
         });
     }
 
     void lostLeadership() {
         run(() -> {
             if (leader) {
-                log.info("no longer leader: stopping lease timers");
+                log.info("no longer leader: stopping expiry timers");
             }
             leader = false;
             cancelAll();
         });
     }
 
-    /** The lease on {@code resource} is now {@code current} (empty if none), as applied. */
-    void leaseChanged(String resource, Optional<Lease> current) {
+    /** {@code group} now has exactly {@code current} timed entries, as applied. */
+    void changed(String group, List<Timed> current) {
         run(() -> {
             if (!leader) {
                 return;
             }
-            final Timer timer = timers.get(resource);
-            if (current.isEmpty()) {
-                if (timer != null) {
+            final Map<String, Timer> timers = groups.getOrDefault(group, Map.of());
+            final Map<String, Timed> wanted = new HashMap<>();
+            current.forEach(entry -> wanted.put(entry.key(), entry));
+            for (final Timer timer : List.copyOf(timers.values())) {
+                if (!wanted.containsKey(timer.entry().key())) {
                     timer.future().cancel(false);
-                    timers.remove(resource);
+                    remove(timer.entry());
                 }
-                return;
             }
-            final Lease lease = current.get();
-            if (timer != null && timer.token() == lease.getToken() && timer.renewedAt() == lease.getRenewedAt()) {
-                return; // Already timing this state; restarting would only delay expiry.
+            for (final Timed entry : current) {
+                final Timer timer = timers.get(entry.key());
+                if (timer == null || !timer.sameAs(entry)) {
+                    start(entry); // Restarting an unchanged timer would only delay expiry.
+                }
             }
-            start(lease);
         });
     }
 
-    /** Leases currently being timed, for tests. */
-    CompletableFuture<Integer> timedLeases() {
+    /** Entries currently being timed, for tests. */
+    CompletableFuture<Integer> timedCount() {
         final CompletableFuture<Integer> count = new CompletableFuture<>();
-        run(() -> count.complete(timers.size()));
+        run(() -> count.complete(groups.values().stream().mapToInt(Map::size).sum()));
         return count;
     }
 
@@ -130,46 +149,56 @@ final class LeaseKeeper implements AutoCloseable {
 
     // ------------------------------------------------------------------ executor thread
 
-    private void start(Lease lease) {
-        final Timer previous = timers.remove(lease.getResource());
+    private void start(Timed entry) {
+        schedule(entry, entry.durationMs());
+    }
+
+    private void schedule(Timed entry, long delayMs) {
+        final Timer previous = groups.computeIfAbsent(entry.group(), g -> new HashMap<>()).get(entry.key());
         if (previous != null) {
             previous.future().cancel(false);
         }
-        schedule(lease.getResource(), lease.getToken(), lease.getRenewedAt(), lease.getDurationMs());
+        final ScheduledFuture<?> future = executor.schedule(() -> fire(entry), delayMs, TimeUnit.MILLISECONDS);
+        groups.get(entry.group()).put(entry.key(), new Timer(entry, future));
     }
 
-    private void schedule(String resource, long token, long renewedAt, long delayMs) {
-        final ScheduledFuture<?> future = executor.schedule(
-                () -> fire(resource, token, renewedAt), delayMs, TimeUnit.MILLISECONDS);
-        timers.put(resource, new Timer(token, renewedAt, future));
-    }
-
-    private void fire(String resource, long token, long renewedAt) {
-        final Timer timer = timers.get(resource);
-        if (!leader || timer == null || timer.token() != token || timer.renewedAt() != renewedAt) {
+    private void fire(Timed entry) {
+        if (!isCurrent(entry)) {
             return;
         }
-        final Command expire = Command.newBuilder()
-                .setExpireLease(ExpireLease.newBuilder().setResource(resource).setToken(token).setRenewedAt(renewedAt))
-                .setSubmitTimeMs(System.currentTimeMillis())
-                .build();
+        final Command expire = entry.expire().toBuilder().setSubmitTimeMs(System.currentTimeMillis()).build();
         var _ = submit.apply(expire).whenComplete((result, failure) -> run(() -> {
-            if (failure == null && result.hasLeaseEnded()) {
-                // Applied: the state machine reports the outcome through leaseChanged.
-                log.debug("expired lease on {} (token {}): {}", resource, token, result.getLeaseEnded().getEnded());
+            if (failure == null) {
+                // Applied: the state machine reports the outcome through changed().
+                log.debug("expiry of {} {} applied", entry.group(), entry.key());
                 return;
             }
             // Not committed (for example, leadership is changing): try again while still timing it.
-            final Timer current = timers.get(resource);
-            if (leader && current != null && current.token() == token && current.renewedAt() == renewedAt) {
-                schedule(resource, token, renewedAt, RETRY_MS);
+            if (isCurrent(entry)) {
+                schedule(entry, RETRY_MS);
             }
         }));
     }
 
+    private boolean isCurrent(Timed entry) {
+        final Map<String, Timer> timers = groups.get(entry.group());
+        final Timer timer = timers == null ? null : timers.get(entry.key());
+        return leader && timer != null && timer.sameAs(entry);
+    }
+
+    private void remove(Timed entry) {
+        final Map<String, Timer> timers = groups.get(entry.group());
+        if (timers != null) {
+            timers.remove(entry.key());
+            if (timers.isEmpty()) {
+                groups.remove(entry.group());
+            }
+        }
+    }
+
     private void cancelAll() {
-        timers.values().forEach(timer -> timer.future().cancel(false));
-        timers.clear();
+        groups.values().forEach(timers -> timers.values().forEach(timer -> timer.future().cancel(false)));
+        groups.clear();
     }
 
     private void run(Runnable task) {
@@ -178,7 +207,7 @@ final class LeaseKeeper implements AutoCloseable {
                 try {
                     task.run();
                 } catch (RuntimeException e) {
-                    log.error("lease keeper task failed: {}", e);
+                    log.error("expiry keeper task failed: {}", e);
                 }
             });
         } catch (RejectedExecutionException closed) {
