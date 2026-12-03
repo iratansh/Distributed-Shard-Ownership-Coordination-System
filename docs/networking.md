@@ -1,6 +1,6 @@
 # Networking layer
 
-Status: **implemented** (ROADMAP M2), in Java ([ADR-0004](decisions/0004-implementation-language-java.md)). Not yet used by `dsoc-node`; the node runtime starts using it in M3.
+Status: **implemented** (ROADMAP M2), in Java ([ADR-0004](decisions/0004-implementation-language-java.md)). Not yet used by `dsoc-node`. Since [ADR-0005](decisions/0005-consensus-apache-ratis.md) this layer carries the **client API** (ROADMAP M6); Raft traffic between nodes uses Apache Ratis's own gRPC transport, not this layer.
 
 The networking layer moves framed messages between processes over TCP. It knows nothing about Raft, membership or leases. Code lives in the `networking` module, packages `dsoc.net.*`.
 
@@ -66,11 +66,11 @@ All tests pass on macOS (JDK 25); the networking and integration suites also pas
 
 ## Limitations and known gaps
 
-- **No authentication or encryption.** Any host that can reach a port can connect. The deployment relies on private networking and security groups (M12).
+- **No authentication or encryption.** Any host that can reach a port can connect. The deployment relies on private networking and VPC firewall rules (ROADMAP M11, ADR-0006).
 - **No graceful close.** `close()` discards queued output.
-- **Backoff resets on connect.** A peer that accepts and then immediately closes (for example, rejecting a handshake) causes fast reconnects. To revisit with the M3 handshake.
+- **Backoff resets on connect.** A peer that accepts and then immediately closes (for example, rejecting a handshake) causes fast reconnects. To revisit with the client handshake (M6).
 - **One resolver thread.** A slow DNS lookup delays other lookups queued behind it.
 - **Synchronous logging.** `StderrSink` can block the loop if stderr is a full pipe.
 - **Frames have no checksum** ([ADR-0002](decisions/0002-wire-format.md)).
-- **Allocation on hot paths.** Each decoded frame allocates a small view object, each send allocates a header array, and heap `ByteBuffer`s are copied into temporary direct buffers inside NIO. Direct buffers and pooling are candidates for M11, after measurement.
-- **Not yet measured:** throughput, latency and GC behaviour. Benchmarks come in M11; no performance claims are made here.
+- **Allocation on hot paths.** Each decoded frame allocates a small view object, each send allocates a header array, and heap `ByteBuffer`s are copied into temporary direct buffers inside NIO. Direct buffers and pooling are candidates for M10, after measurement.
+- **Not yet measured:** throughput, latency and GC behaviour. Benchmarks come in M10; no performance claims are made here.

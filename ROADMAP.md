@@ -10,24 +10,28 @@ Status legend: `[ ]` planned · `[~]` in progress · `[x]` done
 
 | # | Decision | Rationale |
 |---|----------|-----------|
-| D0 | **Implementation language: Java 25 (LTS)**, built with Gradle. Replaced C++20 on 2026-12-01 ([ADR-0004](docs/decisions/0004-implementation-language-java.md)). | Developer fluency; memory safety; mature NIO, concurrency and tooling. Costs: GC pauses, no TSan equivalent, less layout control. Mitigations and measurements are planned in ADR-0004 and M11.. |
+| D0 | **Implementation language: Java 25 (LTS)**, built with Gradle. Replaced C++20 on 2026-12-01 ([ADR-0004](docs/decisions/0004-implementation-language-java.md)). | Developer fluency; memory safety; mature NIO, concurrency and tooling. Costs: GC pauses, no TSan equivalent, less layout control. Mitigations and measurements are planned in ADR-0004 and M10. |
 | D1 | **Builds run natively with `./gradlew`; Linux-only work runs in Docker.** CI builds natively on Ubuntu. The Docker image is used for running on Linux and for failure injection (`iptables`/`tc`). (ADR-0001 as amended by ADR-0004.) | Java is portable, so the host build is the fast path; failure injection still needs Linux. |
-| D2 | **Wire format:** small custom frame header (magic, version, message type, length) + Protocol Buffers payload. | Satisfies both "custom binary protocol with versioning" and "Protocol Buffers" from AGENTS.md. |
-| D3 | **Raft core is a pure, deterministic state machine.** Inputs: messages, ticks. Outputs: messages to send, entries to persist, entries to apply. No I/O or threads inside. | Enables deterministic simulation testing of partitions, drops, reordering and crashes long before real failure injection. |
-| D4 | **Fencing token = Raft log index of the ownership grant.** | Strictly monotonic across leader changes and restarts by construction. |
-| D5 | **Failure detection is advisory only.** Heartbeat-based suspicion never directly mutates safety-critical state; membership and ownership changes go through Raft. | AGENTS.md §4.3 / §5.1. |
+| D2 | **Client wire format:** small custom frame header (magic, version, message type, length) + Protocol Buffers payload ([ADR-0002](docs/decisions/0002-wire-format.md)). Raft traffic uses Ratis's own transport. | Satisfies both "custom binary protocol with versioning" and "Protocol Buffers" from AGENTS.md. |
+| D3 | **Consensus: Apache Ratis** (gRPC transport between peers), replacing the planned custom Raft on 2026-12-02 ([ADR-0005](docs/decisions/0005-consensus-apache-ratis.md)). Our coordination state machine is deterministic: no clock reads or randomness in `applyTransaction`; time enters only as leader-stamped values in commands. | Moves effort from re-implementing Raft to the coordination layer. Costs: no deterministic simulation of consensus, a heavy dependency, less control over the replication hot path. |
+| D4 | **Fencing token = Raft log index of the ownership grant.** Ratis indexes are strictly increasing but not consecutive (Ratis writes its own metadata entries). | Strictly monotonic across leader changes and restarts by construction. |
+| D5 | **Failure detection is advisory only.** Ratis detects leader failure for elections. Node liveness used for shard decisions (from Ratis follower info) never directly mutates safety-critical state; membership and ownership changes are committed through Ratis. | AGENTS.md §4.3 / §5.1. |
+| D6 | **Deployment: three GCP Compute Engine VMs**, replacing AWS EC2 on 2026-12-02 ([ADR-0006](docs/decisions/0006-deployment-gcp-compute-engine.md)). | Project owner's choice; GCE is the direct equivalent of EC2, with no managed services as core dependencies. |
 
 Each decision gets an ADR in `docs/decisions/` before the code that depends on it.
 
 ---
 
 > **Language switch (2026-12-01):** M0–M2 were first built in C++20 and then ported to Java one-to-one, with equivalent tests ([ADR-0004](docs/decisions/0004-implementation-language-java.md)). The items below describe the Java implementation. The C++ version is in git history up to commit `31d2fc0`.
+>
+> **Ratis and GCP (2026-12-02):** the custom Raft milestones (simulated core, WAL, Raft over real processes, InstallSnapshot, membership changes) were replaced by Ratis integration (ADR-0005), and the deployment target moved to GCP (ADR-0006). Milestones from M3 on were renumbered.
 
 ## M0: Decisions and dev environment
 
 - [x] Linux dev image (`deployment/docker/dev.Dockerfile`, Temurin JDK 25 + iproute2/iptables) and `scripts/dev` to run the build in it.
-- [x] ADR-0001 dev platform (D1), ADR-0002 wire format (D2), ADR-0003 Raft core structure (D3).
+- [x] ADR-0001 dev platform (D1), ADR-0002 wire format (D2), ADR-0003 Raft core structure (since superseded by ADR-0005).
 - [x] ADR-0004 implementation language (D0).
+- [x] ADR-0005 consensus with Apache Ratis (D3), ADR-0006 deployment on GCE (D6).
 
 **Exit criteria:** the project builds and an empty test suite runs. ✔
 
@@ -52,59 +56,53 @@ Each decision gets an ADR in `docs/decisions/` before the code that depends on i
 
 **Exit criteria:** echo integration tests pass reliably (10 consecutive runs), including forced partial writes and reconnects. ✔ (In C++ this was "under TSan"; Java has no TSan, see ADR-0004 for the substitutes.)
 
-## M3: Cluster connectivity (intentionally thin)
+Since ADR-0005 this layer carries the **client API** (M6); peer-to-peer Raft traffic goes through Ratis.
 
-- [ ] Node identity and handshake (protocol version, node ID, cluster ID validation).
-- [ ] Persistent peer-to-peer connections between all configured nodes.
-- [ ] Heartbeat exchange.
-- [ ] Failure suspicion states `ALIVE → SUSPECT → DEAD` exposed for observation only (D5).
-- [ ] protobuf-java for message bodies (Gradle protobuf plugin), first used by the handshake.
+## M3: Node runtime on Ratis
+
+- [ ] `consensus` module: Ratis 3.3.1 dependencies; mapping from `NodeConfig` to Ratis group, peers and properties (group ID from `cluster_id`, peer ID from `node_id`, server bound to `peer_listen`, storage under `<data_dir>/ratis/`).
+- [ ] Safety-relevant Ratis settings set explicitly and asserted at startup (ADR-0005 table).
+- [ ] SLF4J provider that writes Ratis logs into our log sink (no static loggers in our code).
+- [ ] `dsoc-node` runs a Ratis server with a trivial state machine; node lifecycle `STARTING → RUNNING (follower/candidate/leader, from Ratis) → STOPPING`; clean shutdown on SIGTERM.
+- [ ] In-process multi-server integration tests: leader election, replicated writes, leader shutdown → new leader, restarted server catches up.
+- [ ] Track the JDK 25 `sun.misc.Unsafe` warning from Ratis's shaded Netty (ADR-0005); decide on `--sun-misc-unsafe-memory-access`.
 - [ ] Static analysis in the build (Error Prone or SpotBugs), as a partial substitute for TSan-style checking.
 
-**Exit criteria:** three local processes form a mesh; killing one is detected by the others; restarting it reconnects.
+**Exit criteria:** three local `dsoc-node` processes form a Ratis group; killing the leader triggers re-election; restarting a node catches up.
 
-## M4: Raft core (simulated)
+## M4: Coordination state machine and durability
 
-- [ ] Terms, `RequestVote`, randomized election timeouts, single vote per term.
-- [ ] `AppendEntries`, log consistency check, conflict truncation (never truncating committed entries).
-- [ ] Commit index advancement restricted to current-term entries (Raft paper §5.4.2).
-- [ ] State machine application interface.
-- [ ] Deterministic simulator: seeded RNG, virtual time, message drop / delay / duplicate / reorder, partitions, node crash/restart.
-- [ ] Invariant checker: election safety, log matching, leader completeness, state machine safety.
-
-**Exit criteria:** thousands of randomized seeds pass all invariants; failing seeds are reproducible.
-
-## M5: Durable storage
-
-- [ ] Append-only WAL with per-record CRC and length framing; detection/truncation of a torn tail.
-- [ ] `FileChannel.force(true)` before responding wherever Raft requires durability.
-- [ ] `currentTerm` / `votedFor` persisted atomically (write temp → `force` → atomic rename → `force` the directory).
+- [ ] protobuf-java (Gradle protobuf plugin) for replicated commands and, later, client messages.
+- [ ] Coordination state machine skeleton: command encoding, deterministic `applyTransaction` (D3), typed results.
+- [ ] Thread-safety of state-machine reads (Ratis applies on its updater thread; queries arrive on other threads).
+- [ ] State-machine snapshots: write temp → `force` → atomic rename → `force` the directory; load on startup and on snapshot install.
 - [ ] Note: on macOS, `force` maps to `fsync`, which does not flush the drive's write cache (`F_FULLFSYNC`). Durability claims apply to Linux only.
-- [ ] Recovery on startup.
-- [ ] Crash tests: kill the process at random points during writes and verify recovered state.
+- [ ] Deterministic tests: apply is a pure function of the command sequence; snapshot + replay of the remaining log equals full replay (randomized command sequences).
+- [ ] Crash tests: kill the process at random points (including mid-snapshot) and verify recovered state.
 
-**Exit criteria:** recovered state is always a valid prefix of acknowledged state; no double votes after restart.
+**Exit criteria:** recovered state always equals replaying the committed log; snapshot/replay equivalence holds across randomized runs.
 
-## M6: Raft over real processes
+## M5: Failure-testing harness
 
-- [ ] Wire the Raft core (M4) to networking (M2/M3) and storage (M5).
-- [ ] Node lifecycle: `STARTING → FOLLOWER ⇄ CANDIDATE → LEADER → STOPPING`.
-- [ ] Multi-process integration-test harness (Docker network).
+- [ ] Multi-process integration-test harness (three node processes on a Docker network).
 - [ ] Failure injector v1: kill/restart nodes, partitions and packet delay/loss via `iptables` / `tc netem` (in Docker).
 - [ ] Process-pause injection (`SIGSTOP`/`SIGCONT`) to stand in for long GC pauses.
+- [ ] Operation-history recording and a linearizability checker for register-style operations (written in-house).
+- [ ] Replaces the deterministic consensus simulator of ADR-0003: Ratis is tested as a black box.
 
-**Exit criteria:** leader kill triggers re-election; restarted follower catches up; no committed entry is lost.
+**Exit criteria:** randomized fault schedules produce only linearizable histories; no acknowledged write is lost.
 
-## M7: Client API and idempotency
+## M6: Client API and idempotency
 
-- [ ] Client protocol with leader redirect / not-leader responses.
+- [ ] Client protocol over the M2 networking layer (ADR-0002 frames on `client_listen`), with a handshake (protocol version, cluster ID).
+- [ ] Not-leader responses with a leader hint (or forwarding to the leader).
 - [ ] Client sessions: `(client_id, sequence_number)` dedup table in the replicated state machine.
-- [ ] Linearizable reads via ReadIndex (or a no-op commit on leadership start).
+- [ ] Linearizable reads via Ratis ReadIndex (`raft.server.read.option = LINEARIZABLE`).
 - [ ] Document the consistency guarantee of every public operation.
 
-**Exit criteria:** duplicate and retried requests across a leader change are applied exactly once (tested).
+**Exit criteria:** duplicate and retried requests across a leader change are applied exactly once (tested with the M5 harness).
 
-## M8: Leases and fencing
+## M7: Leases and fencing
 
 - [ ] Replicated ownership state machine: `AcquireLease`, `RenewLease`, `ReleaseLease`, `GetOwner`.
 - [ ] Fencing tokens (D4) returned by the client API.
@@ -116,43 +114,46 @@ Each decision gets an ADR in `docs/decisions/` before the code that depends on i
 
 **Exit criteria:** partition and pause tests never produce two owners with valid tokens accepted by the downstream resource.
 
-## M9: Sharding
+## M8: Sharding
 
 - [ ] Rendezvous hashing placement (ADR comparing it with consistent hashing).
 - [ ] Configurable shard count.
-- [ ] Shard ownership transitions committed through Raft: `OWNED → HANDING_OFF → RELEASED → OWNED(new)`.
+- [ ] Shard ownership transitions committed through Ratis: `OWNED → HANDING_OFF → RELEASED → OWNED(new)`.
 - [ ] Controlled, rate-limited rebalancing driven by committed membership, not raw suspicion.
 
 **Exit criteria:** shard movement after a node failure is close to the theoretical minimum; unowned time is bounded and measured.
 
-## M10: Long-term operation
+## M9: Membership changes and long-term operation
 
-- [ ] Snapshots and log compaction.
-- [ ] `InstallSnapshot` RPC.
-- [ ] Raft membership changes (single-server add/remove).
+- [ ] Add/remove nodes through Ratis `setConfiguration` (joint consensus), with an operator command.
+- [ ] Snapshot installation on new or lagging nodes using the M4 snapshot format.
+- [ ] Ratis log purging after snapshots, tuned and tested.
 
 **Exit criteria:** a fourth node joins under load and catches up via snapshot.
 
-## M11: Observability and performance
+## M10: Observability and performance
 
-- [ ] Prometheus metrics endpoint.
+- [ ] Prometheus metrics endpoint, including Ratis's own metrics.
 - [ ] Load generator (in the `tools` module).
 - [ ] `benchmarks` module with JMH; profiling with JDK Flight Recorder and async-profiler.
+- [ ] Commit-latency breakdown: client path (our NIO layer), Ratis replication (gRPC), Ratis log flush, state-machine apply.
+- [ ] Ratis tuning (batching, flush, election timeouts vs measured GC pauses), each with before/after numbers.
 - [ ] GC behaviour: pause logging, allocation-rate profiling, ZGC vs G1 comparison under load.
 - [ ] Evaluate NIO overheads found by profiling (direct vs heap buffers, buffer pooling, selected-key churn).
+- [ ] Only if measurements justify it: a custom Ratis `RpcFactory` over our NIO layer.
 - [ ] Latency histograms: p50 / p95 / p99 / p99.9; consensus vs. local latency tracked separately.
-- [ ] Baseline benchmarks, then profiling, then targeted optimizations (each with before/after numbers).
 - [ ] `docs/performance.md` with reproducible methodology.
 
 **Exit criteria:** reproducible benchmark results committed; bottlenecks documented.
 
-## M12: AWS deployment
+## M11: GCP deployment
 
-- [ ] Cost estimate and AWS Budget alerts **before** provisioning.
-- [ ] Three EC2 instances on private networking, security groups locked down.
-- [ ] Deployment via Docker images (JRE base, e.g. `eclipse-temurin:25-jre`); config without hardcoded IPs.
-- [ ] JVM sizing for small instances: heap limits, GC choice, container-aware memory settings.
-- [ ] Failure drills on the real cluster (leader kill, follower restart, partition).
+- [ ] Cost estimate (machine type, disks, network) and a Cloud Billing budget with alerts **before** provisioning (ADR-0006).
+- [ ] `gcloud` provisioning scripts in `deployment/gcp/`: custom-mode VPC, three e2 VMs without external IPs, firewall rules by network tag, SSH via IAP.
+- [ ] Deployment via Docker images (JRE base, e.g. `eclipse-temurin:25-jre`) pulled from Artifact Registry; `member` entries use GCE internal DNS names.
+- [ ] Persistent Disk for `data_dir`; fsync latency on it measured.
+- [ ] JVM sizing for small e2 VMs: heap limits, GC choice, container-aware memory settings.
+- [ ] Failure drills on the real cluster (leader kill, follower restart, partition via `iptables` on the VMs).
 - [ ] Prometheus/Grafana, log access, and an operations runbook.
 
 **Exit criteria:** the Definition of Done in AGENTS.md §12 deployment section is satisfied.
@@ -161,8 +162,8 @@ Each decision gets an ADR in `docs/decisions/` before the code that depends on i
 
 ## Changes relative to AGENTS.md §11
 
-- **Storage split out** of the Raft milestone (M5) so durability bugs are tested in isolation.
-- **Failure injection starts early:** simulated in M4, real processes in M6.
-- **Client sessions / idempotency (M7)** precede leases, which depend on them.
-- **Snapshots and Raft membership changes (M10)** added; required for long-running operation and adding nodes.
-- **Implementation language** changed from C++ to Java after M2 (ADR-0004). AGENTS.md was updated to match.
+- **Consensus via Apache Ratis** (ADR-0005): the custom Raft, WAL and simulator milestones were removed; Ratis integration (M3), state-machine durability (M4) and black-box failure testing (M5) took their place.
+- **Failure injection before client features:** the M5 harness exists before the client API, leases and sharding, which are all tested with it.
+- **Client sessions / idempotency (M6)** precede leases, which depend on them.
+- **Membership changes (M9)** added; required for long-running operation and adding nodes.
+- **Implementation language** changed from C++ to Java after M2 (ADR-0004); **deployment** moved from AWS to GCP (ADR-0006). AGENTS.md was updated to match.

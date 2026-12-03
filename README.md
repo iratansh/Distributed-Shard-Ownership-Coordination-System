@@ -1,7 +1,9 @@
 # Distributed-Shard-Ownership-Coordination-System
 Manage ownership of resources across a cluster of machines 
 
-Implemented in Java 25 ([ADR-0004](docs/decisions/0004-implementation-language-java.md)).
+Implemented in Java 25 ([ADR-0004](docs/decisions/0004-implementation-language-java.md)). Consensus uses [Apache Ratis](https://ratis.apache.org) ([ADR-0005](docs/decisions/0005-consensus-apache-ratis.md)); the deployment target is a three-node cluster on GCP Compute Engine ([ADR-0006](docs/decisions/0006-deployment-gcp-compute-engine.md)).
+
+Status: build, configuration, logging and the NIO networking layer are implemented. The Ratis-backed node runtime, leases, fencing and sharding are planned; see [ROADMAP.md](ROADMAP.md).
 
 ## Development
 
@@ -27,7 +29,7 @@ Code compiles with `-Xlint:all -Werror` and tests run with assertions enabled. C
 
 ### Running on Linux
 
-Builds run natively on macOS and Linux. To run the build in a Linux container (and, from milestone M6, for failure injection with `iptables`/`tc`), use the dev image:
+Builds run natively on macOS and Linux. To run the build in a Linux container (and, from milestone M5, for failure injection with `iptables`/`tc`), use the dev image:
 
 ```sh
 scripts/dev image           # build the image (done automatically on first use)
@@ -42,7 +44,7 @@ scripts/dev shell           # interactive shell in the container
 node/build/install/dsoc-node/bin/dsoc-node --config deployment/configs/local-3node/node1.conf
 ```
 
-Node configuration is described in [docs/configuration.md](docs/configuration.md). The node runtime itself starts in milestone M3; for now the binary validates its configuration and exits.
+Node configuration is described in [docs/configuration.md](docs/configuration.md). The Ratis-backed node runtime starts in milestone M3; for now the binary validates its configuration and exits.
 
 ### Networking demo
 

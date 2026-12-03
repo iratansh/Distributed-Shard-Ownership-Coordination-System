@@ -21,6 +21,8 @@ The project should prioritize:
 
 The project should be implemented from first principles wherever practical. The objective is to understand and engineer the underlying distributed systems mechanisms rather than integrate existing infrastructure products.
 
+The one deliberate exception is consensus: the system uses **Apache Ratis** as its Raft implementation (ADR-0005). First-principles work concentrates on the client networking layer, the coordination state machine, leases, fencing, sharding, failure testing and performance engineering.
+
 ### Core design philosophy
 
 This is not a conventional backend application.
@@ -36,7 +38,7 @@ Prioritize correctness before optimization. Never introduce an optimization that
 The system should eventually provide the following capabilities:
 
 1. Multi-node cluster membership and coordination.
-2. Distributed consensus using the Raft algorithm.
+2. Distributed consensus using Raft, provided by Apache Ratis.
 3. Leader election and replicated state machines.
 4. Distributed resource ownership.
 5. Time-bound distributed leases.
@@ -48,7 +50,7 @@ The system should eventually provide the following capabilities:
 11. Persistent state and crash recovery.
 12. Performance monitoring and benchmarking.
 
-The initial deployment target is a three-node cluster hosted on AWS EC2.
+The initial deployment target is a three-node cluster hosted on Google Cloud Platform Compute Engine (GCE) (ADR-0006).
 
 The architecture should support adding more nodes without requiring fundamental architectural changes.
 
@@ -63,17 +65,17 @@ Use the following technologies unless a documented architectural decision justif
 | Java 25 (LTS)    | Primary implementation language |
 | Gradle (Kotlin DSL) | Build system                 |
 | Linux            | Primary deployment environment  |
-| TCP              | Node-to-node communication      |
+| TCP              | Client and node-to-node communication |
 | Java NIO         | Nonblocking I/O (Selector; epoll on Linux) |
 | Protocol Buffers | Message serialization           |
-| Raft             | Distributed consensus           |
+| Apache Ratis     | Raft consensus (ADR-0005)       |
 | JUnit (Jupiter)  | Unit and integration testing    |
 | JMH              | Microbenchmarking               |
 | JDK Flight Recorder | Profiling, allocation and GC analysis |
 | Prometheus       | Metrics collection              |
 | Grafana          | Performance visualization       |
 | Docker           | Reproducible deployment         |
-| AWS EC2          | Distributed cluster deployment  |
+| GCP Compute Engine | Distributed cluster deployment (ADR-0006) |
 
 ### Important implementation constraints
 
@@ -83,11 +85,13 @@ Use the following technologies unless a documented architectural decision justif
 - Prefer immutable value types (records, final fields); confine mutable state to a single owner or thread.
 - Minimize allocation in latency-sensitive paths: allocation rate becomes GC work, and GC work becomes tail latency.
 - Avoid blocking operations in networking event loops.
-- Avoid global mutable state, including static singletons and static loggers.
+- Avoid global mutable state, including static singletons and static loggers. (This applies to our code; Ratis's internal SLF4J loggers are routed into our log sink, see ADR-0005.)
 - Make thread ownership and synchronization responsibilities explicit.
 - Account for GC pauses and JIT warm-up in timing assumptions, timeouts and benchmarks.
 
 Do not introduce Netty, gRPC, Vert.x, Akka/Pekko, or another networking framework without first evaluating whether it conflicts with the goal of implementing the networking layer yourself.
+
+Apache Ratis brings its own shaded gRPC/Netty transport for peer-to-peer Raft traffic. This was evaluated and accepted in ADR-0005. Our own networking layer, which carries client traffic, stays custom Java NIO.
 
 ---
 
@@ -104,7 +108,7 @@ Responsibilities:
 - Initialize networking.
 - Maintain cluster membership information.
 - Exchange heartbeats.
-- Participate in Raft consensus.
+- Participate in Raft consensus (through Apache Ratis).
 - Maintain replicated state.
 - Handle client requests.
 - Persist necessary state.
@@ -120,35 +124,27 @@ Do not assume every node is always reachable.
 
 ### 4.2 Consensus Engine
 
-Implement Raft to coordinate replicated cluster state.
+Use **Apache Ratis** to coordinate replicated cluster state (ADR-0005). Ratis provides leader election, term management, log replication, the Raft log and its persistence, snapshot transfer, and membership changes.
 
-The implementation should include:
+Our responsibilities:
 
-- Leader election.
-- Term management.
-- Log replication.
-- AppendEntries RPC.
-- RequestVote RPC.
-- Log consistency checks.
-- Commit index management.
-- State machine application.
-- Persistent state recovery.
-- Leader failure handling.
-
-The implementation must follow Raft's safety requirements.
+- Map node configuration onto a Ratis group (group ID, peer IDs, addresses, storage directories).
+- Implement the coordination state machine (`applyTransaction`, queries, snapshots, recovery).
+- Choose and pin Ratis settings that affect safety (log flushing, read consistency, leader leases, timeouts), and check them at startup.
+- Submit client commands to Ratis and handle not-leader and retry outcomes.
+- Verify the integrated system under failures (§8.3).
 
 Important correctness considerations:
 
-- A node must not vote for multiple candidates in the same term.
-- Committed log entries must never be overwritten.
-- A leader must satisfy Raft's log matching and commitment rules.
-- Persistent state must be written safely before responding where Raft requires it.
-- Followers must reject stale-term requests.
-- Leadership changes must not compromise committed state.
+- `applyTransaction` must be deterministic: no clock reads, randomness or external I/O. Time enters only as values the leader stamps into commands.
+- Do not enable Ratis options that acknowledge writes before they are durable (for example `raft.server.log.unsafe-flush.enabled`).
+- Reads that must be linearizable (such as `GetOwner`) use Ratis's linearizable read path (ReadIndex), never a direct read from a possibly deposed leader.
+- Do not enable clock-dependent features (Ratis leader leases) without documenting the clock assumptions that make them safe (§5.6).
+- Leadership changes must not compromise committed state or issued fencing tokens.
 
-Do not implement a simplified majority-voting mechanism and describe it as Raft.
+Never describe the system as implementing Raft itself. It uses Apache Ratis.
 
-Read the Raft paper before implementing the consensus engine.
+Read the Raft paper anyway: configuring and reasoning about Ratis correctly requires understanding the algorithm.
 
 ### 4.3 Membership and Failure Detection
 
@@ -253,6 +249,8 @@ Responsibilities:
 - Inter-node communication.
 
 The networking layer should be independent of the consensus and coordination logic.
+
+Since ADR-0005 it carries client traffic (and any node-to-node messages outside Ratis). Raft traffic between peers uses Ratis's own transport.
 
 Use a well-defined binary protocol with explicit message types and versioning.
 
@@ -404,19 +402,19 @@ Never fabricate benchmark numbers.
 
 ---
 
-## 7. AWS Deployment
+## 7. GCP Deployment
 
-The initial deployment should target a three-node cluster.
+The initial deployment should target a three-node cluster on Google Compute Engine (ADR-0006).
 
 ### Infrastructure
 
-- Three small EC2 instances.
+- Three small Compute Engine VMs (e2 series).
 - Ubuntu or another supported Linux distribution.
-- Private networking between nodes.
-- Persistent local storage where required.
-- Security groups restricting access.
-- One node per instance.
-- Configurable node addresses and ports.
+- Private networking between nodes (custom-mode VPC; no external IPs on nodes).
+- Persistent Disk where durable storage is required.
+- VPC firewall rules restricting access; administrative SSH through IAP.
+- One node per VM.
+- Configurable node addresses and ports (GCE internal DNS names, no hardcoded IPs).
 
 ### Deployment requirements
 
@@ -429,15 +427,15 @@ The initial deployment should target a three-node cluster.
 
 ### Cost constraints
 
-AWS Free Tier or applicable AWS credits should be prioritized.
+GCP Free Tier, Free Trial or other applicable credits should be prioritized.
 
 Avoid expensive managed services.
 
-Do not introduce EKS, MSK, ElastiCache, or other managed infrastructure as a core dependency.
+Do not introduce GKE, Cloud SQL, Memorystore, Pub/Sub, Spanner, Cloud Run, or other managed infrastructure as a core dependency.
 
 The objective is to deploy the actual distributed system you built.
 
-Use AWS Budget alerts and document estimated infrastructure costs before provisioning.
+Use Cloud Billing budget alerts and document estimated infrastructure costs before provisioning. Budgets alert; they do not cap spending.
 
 ---
 
@@ -449,10 +447,9 @@ Testing is particularly important because distributed systems bugs may only appe
 
 Test:
 
-- Log replication.
-- Term management.
-- Vote handling.
-- Commit index advancement.
+- Coordination state machine application (deterministic results for a given command sequence).
+- Snapshot creation, loading, and snapshot-plus-replay equivalence.
+- Mapping configuration to Ratis group, peers and safety-relevant settings.
 - Lease expiration.
 - Fencing token generation.
 - Shard assignment.
@@ -511,7 +508,8 @@ Java is memory-safe, so memory sanitizers are not needed, but there is no equiva
 - `javac -Xlint:all -Werror`.
 - Assertions enabled (`-ea`) in every test run.
 - Runtime thread-confinement checks on loop-owned objects.
-- Deterministic simulation testing for consensus (see ADR-0003).
+- Deterministic tests of the coordination state machine as a pure function of the log (ADR-0005; Ratis itself is tested as a black box).
+- Linearizability checking of operation histories recorded under failure injection.
 - jcstress for any lock-free or otherwise subtle concurrent code.
 - Static analysis (Error Prone or SpotBugs) once introduced.
 
@@ -546,8 +544,8 @@ distributed-coordinator/
 │
 ├── core/                    # configuration, logging, node identity
 ├── networking/              # event loop, framing, TCP connections
-├── consensus/               # Raft core, log, state machine
-├── storage/                 # persistence and recovery
+├── consensus/               # Ratis integration, coordination state machine
+├── storage/                 # state-machine snapshots and recovery
 ├── coordination/            # leases, ownership, fencing
 ├── sharding/                # assignment, rebalancing
 ├── observability/           # metrics
@@ -557,7 +555,7 @@ distributed-coordinator/
 │
 ├── deployment/
 │   ├── docker/
-│   ├── aws/
+│   ├── gcp/
 │   └── configs/
 │
 └── scripts/
@@ -618,7 +616,7 @@ Prefer straightforward, maintainable systems code.
 
 Never:
 
-- Claim Raft is implemented when only leader selection exists.
+- Claim the project implements Raft (it uses Apache Ratis), or claim Ratis-provided guarantees hold without configuring and testing for them.
 - Claim fault tolerance without failure testing.
 - Claim consistency without defining its guarantees.
 - Claim exactly-once semantics without demonstrating the actual guarantees.
@@ -673,22 +671,20 @@ Follow this order.
 - Implement persistent connections.
 - Implement basic client-server communication.
 
-### Milestone 3: Cluster Membership
+### Milestone 3: Cluster Formation on Ratis
 
 - Implement node identities.
-- Implement heartbeat exchange.
-- Implement membership tracking.
-- Introduce failure suspicion.
-- Establish three-node communication.
+- Map configuration to a Ratis group.
+- Start a Ratis server in each node.
+- Establish three-node communication and leader election.
+- Expose membership and suspected-failure information from Ratis.
 
-### Milestone 4: Raft
+### Milestone 4: Replicated State and Durability
 
-- Implement election timeouts.
-- Implement RequestVote.
-- Implement AppendEntries.
-- Implement log replication.
-- Implement commitment.
-- Implement persistent state.
+- Implement the coordination state machine skeleton.
+- Implement state-machine snapshots and recovery.
+- Pin and verify safety-relevant Ratis settings.
+- Build the failure-testing harness.
 - Test leader failures.
 
 ### Milestone 5: Coordination
@@ -717,7 +713,7 @@ Follow this order.
 
 ### Milestone 8: Deployment
 
-- Deploy three independent nodes on AWS.
+- Deploy three independent nodes on GCP Compute Engine.
 - Validate cluster formation.
 - Test node failures.
 - Test recovery.
@@ -733,7 +729,7 @@ The project should eventually satisfy the following conditions.
 ### Functional
 
 - [ ] Three or more independent nodes form a cluster.
-- [ ] Raft leader election works.
+- [ ] Raft leader election (via Ratis) recovers from leader failure.
 - [ ] Replicated state survives supported node failures.
 - [ ] Distributed leases can be acquired, renewed and released.
 - [ ] Fencing tokens prevent stale ownership.
@@ -759,7 +755,7 @@ The project should eventually satisfy the following conditions.
 
 ### Deployment
 
-- [ ] Cluster runs on AWS EC2.
+- [ ] Cluster runs on GCP Compute Engine.
 - [ ] Nodes communicate over private networking.
 - [ ] Deployment is reproducible.
 - [ ] Metrics and logs are accessible.
