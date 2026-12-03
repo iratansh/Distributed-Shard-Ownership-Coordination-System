@@ -1,0 +1,124 @@
+// Replicated state machine messages (ROADMAP M4).
+//
+// A Command is the payload of one Raft log entry. Every replica applies the
+// same commands in the same order and must produce the same CommandResult, so
+// nothing here may depend on local clocks, randomness or node identity.
+//
+// Compatibility: log entries and snapshots are stored durably and replayed by
+// newer code, so these messages follow protobuf's evolution rules strictly:
+// never reuse or renumber a field, never change a field's type. Removed fields
+// are listed as `reserved`.
+
+syntax = "proto3";
+
+package dsoc.statemachine.v1;
+
+option java_package = "dsoc.protocol.statemachine.v1";
+option java_multiple_files = true;
+
+// ---------------------------------------------------------------- commands
+
+// One replicated write. Exactly one kind is set; an unset or unknown kind is
+// rejected (MALFORMED), never treated as a no-op.
+message Command {
+  oneof kind {
+    RegisterWrite register_write = 1;
+    RegisterCompareAndSet register_compare_and_set = 2;
+  }
+}
+
+// Unconditionally sets a register.
+message RegisterWrite {
+  string key = 1;
+  bytes value = 2;
+}
+
+// Sets a register only if its current revision equals expected_revision.
+// expected_revision = 0 means "the register must not exist".
+message RegisterCompareAndSet {
+  string key = 1;
+  uint64 expected_revision = 2;
+  bytes value = 3;
+}
+
+message CommandResult {
+  oneof kind {
+    RegisterWritten register_written = 1;
+    Rejection rejection = 2;
+  }
+}
+
+// The register's new revision: the Raft log index of the write. Revisions
+// strictly increase across all registers, leaders and restarts.
+message RegisterWritten {
+  uint64 revision = 1;
+}
+
+// A command or query that was refused. Refusals are deterministic results,
+// returned identically by every replica; they never fail the Raft entry.
+message Rejection {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    MALFORMED = 1;             // not a decodable message, or no kind set
+    INVALID_ARGUMENT = 2;      // e.g. empty or oversized key, oversized value
+    REVISION_MISMATCH = 3;     // compare-and-set precondition failed
+  }
+  Code code = 1;
+  string message = 2;
+  // For REVISION_MISMATCH: the register's revision at the time (0 = absent).
+  uint64 current_revision = 3;
+}
+
+// ----------------------------------------------------------------- queries
+
+// A read. Linearizable when sent through Ratis's read-only path.
+message Query {
+  oneof kind {
+    RegisterRead register_read = 1;
+    StateDigestRequest state_digest = 2;
+  }
+}
+
+message RegisterRead {
+  string key = 1;
+}
+
+// Requests a digest of the whole state, for comparing replicas.
+message StateDigestRequest {}
+
+message QueryResult {
+  oneof kind {
+    RegisterValue register_value = 1;
+    StateDigest state_digest = 2;
+    Rejection rejection = 3;
+  }
+}
+
+message RegisterValue {
+  bool found = 1;
+  bytes value = 2;
+  uint64 revision = 3;   // 0 if not found
+}
+
+message StateDigest {
+  // Log index of the last command applied (0 before the first one).
+  uint64 last_command_index = 1;
+  // SHA-256 of the canonical StateSnapshot encoding of the current state.
+  bytes sha256 = 2;
+  uint64 register_count = 3;
+}
+
+// --------------------------------------------------------------- snapshots
+
+// The complete state machine state. Encoded canonically: registers sorted by
+// key, so equal states always produce identical bytes.
+message StateSnapshot {
+  uint64 last_command_index = 1;
+  repeated RegisterEntry registers = 2;
+}
+
+message RegisterEntry {
+  string key = 1;
+  bytes value = 2;
+  uint64 revision = 3;
+}
