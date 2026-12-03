@@ -1,4 +1,5 @@
-// Client protocol (ROADMAP M6, ADR-0009; leases M7, ADR-0010).
+// Client protocol (ROADMAP M6, ADR-0009; leases M7, ADR-0010; shard maps M8,
+// ADR-0011).
 //
 // Carried in ADR-0002 frames on a node's client_listen address. The frame
 // header's `type` field holds a MessageType; the payload is the matching
@@ -53,12 +54,13 @@ message Welcome {
 message Request {
   // Chosen by the client and echoed in the Response.
   uint64 request_id = 1;
-  // Exactly-once: write, compare_and_set, keep_alive, close_session and the
-  // lease commands (acquire_lease, renew_lease, release_lease) carry
+  // Exactly-once: write, compare_and_set, keep_alive, close_session, the
+  // lease commands (acquire_lease, renew_lease, release_lease) and the shard
+  // map commands (create, join, renew, leave, acknowledge) carry
   // the client's session and a sequence number (1, 2, 3, ...). Resending the
   // same (session_id, sequence) never applies the command twice: it returns
-  // the result of the first application. read, get_owner, watch_ownership and
-  // open_session ignore these.
+  // the result of the first application. read, get_owner, watch_ownership,
+  // get_shard_map, get_cluster_status and open_session ignore these.
   uint64 session_id = 2;
   uint64 sequence = 3;
   oneof op {
@@ -73,6 +75,13 @@ message Request {
     ReleaseLeaseRequest release_lease = 18;
     GetOwnerRequest get_owner = 19;
     WatchOwnershipRequest watch_ownership = 20;
+    CreateShardMapRequest create_shard_map = 21;
+    JoinShardMapRequest join_shard_map = 22;
+    RenewMembershipRequest renew_membership = 23;
+    LeaveShardMapRequest leave_shard_map = 24;
+    AcknowledgeHandoffRequest acknowledge_handoff = 25;
+    GetShardMapRequest get_shard_map = 26;
+    GetClusterStatusRequest get_cluster_status = 27;
   }
 }
 
@@ -130,6 +139,46 @@ message WatchOwnershipRequest {
   string resource = 1;
 }
 
+// Shard maps (docs/sharding.md).
+message CreateShardMapRequest {
+  string name = 1;
+  uint32 shard_count = 2;            // 1 to 4096
+  uint32 max_concurrent_moves = 3;   // 0 = shard_count / 8
+}
+
+message JoinShardMapRequest {
+  string map = 1;
+  string member = 2;
+  uint64 duration_ms = 3;
+}
+
+message RenewMembershipRequest {
+  string map = 1;
+  string member = 2;
+  uint64 token = 3;
+}
+
+message LeaveShardMapRequest {
+  string map = 1;
+  string member = 2;
+  uint64 token = 3;
+}
+
+// The member has stopped using a HANDING_OFF shard; `token` is the shard's.
+message AcknowledgeHandoffRequest {
+  string map = 1;
+  uint32 shard = 2;
+  uint64 token = 3;
+}
+
+// Linearizable.
+message GetShardMapRequest {
+  string map = 1;
+}
+
+// The answering node's view of the Raft group. Not linearizable.
+message GetClusterStatusRequest {}
+
 // ---------------------------------------------------------------- responses
 
 message Response {
@@ -145,7 +194,71 @@ message Response {
     RenewLeaseResult renew_lease = 17;
     ReleaseLeaseResult release_lease = 18;
     OwnerResult owner = 19;   // get_owner, watch_ownership
+    ShardMapResult shard_map = 20;                    // create_shard_map, get_shard_map
+    MembershipResult membership = 21;                 // join_shard_map, renew_membership
+    ShardMapChangedResult shard_map_changed = 22;     // leave_shard_map, acknowledge_handoff
+    ClusterStatusResult cluster_status = 23;
   }
+}
+
+message ShardMapResult {
+  string name = 1;
+  uint32 shard_count = 2;
+  uint32 max_concurrent_moves = 3;
+  repeated string members = 4;
+  repeated ShardInfo shards = 5;   // every shard, in order
+  uint64 moves = 6;                // completed ownership changes
+}
+
+message ShardInfo {
+  enum State {
+    UNASSIGNED = 0;
+    OWNED = 1;
+    HANDING_OFF = 2;
+  }
+  uint32 shard = 1;
+  State state = 2;
+  string owner = 3;
+  uint64 token = 4;     // fencing token of the owner's grant
+  string target = 5;    // HANDING_OFF only
+}
+
+message MembershipResult {
+  // false: renew only, the membership is gone (expired or left): stop using
+  // every shard and join again.
+  bool member = 1;
+  string map = 2;
+  string member_name = 3;
+  uint64 token = 4;
+  uint64 duration_ms = 5;
+  // Rely on `shards` for at most this long after you sent the request.
+  uint64 valid_for_ms = 6;
+  uint32 shard_count = 7;
+  repeated OwnedShard shards = 8;
+}
+
+message OwnedShard {
+  uint32 shard = 1;
+  uint64 token = 2;
+  bool handing_off = 3;   // stop using it, then acknowledge
+}
+
+message ShardMapChangedResult {
+  bool applied = 1;
+}
+
+message ClusterStatusResult {
+  uint64 node_id = 1;
+  string role = 2;
+  uint64 term = 3;
+  uint64 leader_id = 4;         // 0 = unknown
+  uint64 applied_index = 5;
+  repeated PeerContact contacts = 6;
+}
+
+message PeerContact {
+  uint64 node_id = 1;
+  uint64 last_contact_ms = 2;   // since the last successful exchange
 }
 
 // Pushed after a watch_ownership request.
@@ -235,6 +348,12 @@ message Error {
     WRONG_CLUSTER = 8;
     // Handshake: the node does not speak this protocol version.
     UNSUPPORTED_VERSION = 9;
+    // No such shard map.
+    UNKNOWN_SHARD_MAP = 10;
+    // create_shard_map with settings different from the existing map's.
+    SHARD_MAP_EXISTS = 11;
+    // join_shard_map: already a member (leave first, or let it expire).
+    ALREADY_MEMBER = 12;
   }
   Code code = 1;
   string message = 2;

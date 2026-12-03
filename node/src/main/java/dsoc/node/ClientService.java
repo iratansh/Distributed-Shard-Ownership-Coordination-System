@@ -16,29 +16,42 @@ import dsoc.net.protocol.Frame;
 import dsoc.net.tcp.TcpListener;
 import dsoc.protocol.client.v1.AckResult;
 import dsoc.protocol.client.v1.AcquireLeaseResult;
+import dsoc.protocol.client.v1.ClusterStatusResult;
 import dsoc.protocol.client.v1.CompareAndSetResult;
 import dsoc.protocol.client.v1.Error;
 import dsoc.protocol.client.v1.Hello;
 import dsoc.protocol.client.v1.HelloReply;
 import dsoc.protocol.client.v1.LeaseInfo;
+import dsoc.protocol.client.v1.MembershipResult;
 import dsoc.protocol.client.v1.MessageType;
+import dsoc.protocol.client.v1.OwnedShard;
 import dsoc.protocol.client.v1.OwnerResult;
+import dsoc.protocol.client.v1.PeerContact;
 import dsoc.protocol.client.v1.ReadResult;
 import dsoc.protocol.client.v1.ReleaseLeaseResult;
 import dsoc.protocol.client.v1.RenewLeaseResult;
 import dsoc.protocol.client.v1.Request;
 import dsoc.protocol.client.v1.Response;
 import dsoc.protocol.client.v1.SessionOpenedResult;
+import dsoc.protocol.client.v1.ShardInfo;
+import dsoc.protocol.client.v1.ShardMapChangedResult;
+import dsoc.protocol.client.v1.ShardMapResult;
 import dsoc.protocol.client.v1.WatchEvent;
 import dsoc.protocol.client.v1.Welcome;
 import dsoc.protocol.client.v1.WriteResult;
+import dsoc.protocol.statemachine.v1.AcknowledgeHandoff;
 import dsoc.protocol.statemachine.v1.AcquireLease;
 import dsoc.protocol.statemachine.v1.CloseSession;
 import dsoc.protocol.statemachine.v1.Command;
 import dsoc.protocol.statemachine.v1.CommandResult;
+import dsoc.protocol.statemachine.v1.CreateShardMap;
 import dsoc.protocol.statemachine.v1.GetOwner;
+import dsoc.protocol.statemachine.v1.GetShardMap;
+import dsoc.protocol.statemachine.v1.JoinShardMap;
 import dsoc.protocol.statemachine.v1.KeepAlive;
 import dsoc.protocol.statemachine.v1.Lease;
+import dsoc.protocol.statemachine.v1.LeaveShardMap;
+import dsoc.protocol.statemachine.v1.Membership;
 import dsoc.protocol.statemachine.v1.OpenSession;
 import dsoc.protocol.statemachine.v1.Query;
 import dsoc.protocol.statemachine.v1.QueryResult;
@@ -49,6 +62,9 @@ import dsoc.protocol.statemachine.v1.RegisterWrite;
 import dsoc.protocol.statemachine.v1.Rejection;
 import dsoc.protocol.statemachine.v1.ReleaseLease;
 import dsoc.protocol.statemachine.v1.RenewLease;
+import dsoc.protocol.statemachine.v1.RenewMembership;
+import dsoc.protocol.statemachine.v1.ShardAssignment;
+import dsoc.protocol.statemachine.v1.ShardMapState;
 import dsoc.protocol.statemachine.v1.SessionRef;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -410,6 +426,32 @@ final class ClientService implements AutoCloseable {
                             .setGetOwner(GetOwner.newBuilder().setResource(request.getGetOwner().getResource()))
                             .build()), true)
                     .thenApply(ClientService::readResponse);
+            case CREATE_SHARD_MAP -> command(inSession(request, now).setCreateShardMap(CreateShardMap.newBuilder()
+                    .setName(request.getCreateShardMap().getName())
+                    .setShardCount(request.getCreateShardMap().getShardCount())
+                    .setMaxConcurrentMoves(request.getCreateShardMap().getMaxConcurrentMoves())));
+            case JOIN_SHARD_MAP -> command(inSession(request, now).setJoinShardMap(JoinShardMap.newBuilder()
+                    .setMap(request.getJoinShardMap().getMap())
+                    .setMember(request.getJoinShardMap().getMember())
+                    .setDurationMs(request.getJoinShardMap().getDurationMs())));
+            case RENEW_MEMBERSHIP -> command(inSession(request, now).setRenewMembership(RenewMembership.newBuilder()
+                    .setMap(request.getRenewMembership().getMap())
+                    .setMember(request.getRenewMembership().getMember())
+                    .setToken(request.getRenewMembership().getToken())));
+            case LEAVE_SHARD_MAP -> command(inSession(request, now).setLeaveShardMap(LeaveShardMap.newBuilder()
+                    .setMap(request.getLeaveShardMap().getMap())
+                    .setMember(request.getLeaveShardMap().getMember())
+                    .setToken(request.getLeaveShardMap().getToken())));
+            case ACKNOWLEDGE_HANDOFF -> command(inSession(request, now).setAcknowledgeHandoff(AcknowledgeHandoff.newBuilder()
+                    .setMap(request.getAcknowledgeHandoff().getMap())
+                    .setShard(request.getAcknowledgeHandoff().getShard())
+                    .setToken(request.getAcknowledgeHandoff().getToken())));
+            case GET_SHARD_MAP -> consensus
+                    .submit(message(Query.newBuilder()
+                            .setGetShardMap(GetShardMap.newBuilder().setMap(request.getGetShardMap().getMap()))
+                            .build()), true)
+                    .thenApply(ClientService::readResponse);
+            case GET_CLUSTER_STATUS -> CompletableFuture.completedFuture(clusterStatus());
             case WATCH_OWNERSHIP -> throw new IllegalStateException("watches are handled on the loop");
             case OP_NOT_SET -> CompletableFuture.completedFuture(failure(Error.Code.BAD_REQUEST, "no operation"));
         };
@@ -484,9 +526,20 @@ final class ClientService implements AutoCloseable {
                             AcquireLeaseResult.newBuilder().setGranted(true).setLease(leaseInfo(result.getLease(), true)));
             case LEASE_ENDED -> Response.newBuilder().setReleaseLease(
                     ReleaseLeaseResult.newBuilder().setReleased(result.getLeaseEnded().getEnded()));
-            case REJECTION -> rejection(result.getRejection());
-            case SHARD_MAP, MEMBERSHIP, SHARD_MAP_CHANGED ->
-                    failure(Error.Code.BAD_REQUEST, "shard maps are not served by the client API yet");
+            case SHARD_MAP -> Response.newBuilder().setShardMap(shardMapResult(result.getShardMap()));
+            case MEMBERSHIP -> Response.newBuilder().setMembership(membershipResult(result.getMembership()));
+            case SHARD_MAP_CHANGED -> Response.newBuilder().setShardMapChanged(
+                    ShardMapChangedResult.newBuilder().setApplied(result.getShardMapChanged().getApplied()));
+            case REJECTION -> {
+                final Rejection.Code code = result.getRejection().getCode();
+                if (kind == Command.KindCase.JOIN_SHARD_MAP && code == Rejection.Code.LEASE_HELD) {
+                    yield failure(Error.Code.ALREADY_MEMBER, result.getRejection().getMessage());
+                }
+                if (kind == Command.KindCase.RENEW_MEMBERSHIP && code == Rejection.Code.LEASE_NOT_HELD) {
+                    yield Response.newBuilder().setMembership(MembershipResult.newBuilder().setMember(false));
+                }
+                yield rejection(result.getRejection());
+            }
             case KIND_NOT_SET -> failure(Error.Code.UNAVAILABLE, "empty state-machine result");
         };
     }
@@ -503,6 +556,9 @@ final class ClientService implements AutoCloseable {
         }
         if (result.hasRejection()) {
             return rejection(result.getRejection());
+        }
+        if (result.hasShardMap()) {
+            return Response.newBuilder().setShardMap(shardMapResult(result.getShardMap()));
         }
         if (result.hasOwner()) {
             return Response.newBuilder().setOwner(ownerResult(
@@ -527,9 +583,64 @@ final class ClientService implements AutoCloseable {
             case LEASE_HELD -> Response.newBuilder().setAcquireLease(
                     AcquireLeaseResult.newBuilder().setGranted(false).setLease(leaseInfo(rejection.getHolder(), false)));
             case LEASE_NOT_HELD -> Response.newBuilder().setRenewLease(RenewLeaseResult.newBuilder().setRenewed(false));
-            case MALFORMED, CODE_UNSPECIFIED, UNRECOGNIZED, UNKNOWN_SHARD_MAP, SHARD_MAP_EXISTS ->
-                    failure(Error.Code.BAD_REQUEST, rejection.getMessage());
+            case UNKNOWN_SHARD_MAP -> failure(Error.Code.UNKNOWN_SHARD_MAP, rejection.getMessage());
+            case SHARD_MAP_EXISTS -> failure(Error.Code.SHARD_MAP_EXISTS, rejection.getMessage());
+            case MALFORMED, CODE_UNSPECIFIED, UNRECOGNIZED -> failure(Error.Code.BAD_REQUEST, rejection.getMessage());
         };
+    }
+
+    private static ShardMapResult shardMapResult(ShardMapState map) {
+        final ShardMapResult.Builder result = ShardMapResult.newBuilder()
+                .setName(map.getName())
+                .setShardCount(map.getShardCount())
+                .setMaxConcurrentMoves(map.getMaxConcurrentMoves())
+                .setMoves(map.getMoves());
+        map.getMembersList().forEach(member -> result.addMembers(member.getMember()));
+        for (final ShardAssignment shard : map.getShardsList()) {
+            result.addShards(ShardInfo.newBuilder()
+                    .setShard(shard.getShard())
+                    .setStateValue(shard.getStateValue())
+                    .setOwner(shard.getOwner())
+                    .setToken(shard.getToken())
+                    .setTarget(shard.getTarget()));
+        }
+        return result.build();
+    }
+
+    private static MembershipResult membershipResult(Membership membership) {
+        final MembershipResult.Builder result = MembershipResult.newBuilder()
+                .setMember(true)
+                .setMap(membership.getMap())
+                .setMemberName(membership.getMember().getMember())
+                .setToken(membership.getMember().getToken())
+                .setDurationMs(membership.getMember().getDurationMs())
+                .setValidForMs(validForMs(membership.getMember().getDurationMs()))
+                .setShardCount(membership.getShardCount());
+        for (final ShardAssignment shard : membership.getShardsList()) {
+            result.addShards(OwnedShard.newBuilder()
+                    .setShard(shard.getShard())
+                    .setToken(shard.getToken())
+                    .setHandingOff(shard.getState() == ShardAssignment.State.HANDING_OFF));
+        }
+        return result.build();
+    }
+
+    /** This node's view of the Raft group (local, not linearizable). */
+    private Response.Builder clusterStatus() {
+        try {
+            final ConsensusServer.Status status = consensus.status();
+            final ClusterStatusResult.Builder result = ClusterStatusResult.newBuilder()
+                    .setNodeId(status.nodeId())
+                    .setRole(status.role())
+                    .setTerm(status.term())
+                    .setLeaderId(status.leaderId())
+                    .setAppliedIndex(status.appliedIndex());
+            status.contacts().forEach(contact -> result.addContacts(
+                    PeerContact.newBuilder().setNodeId(contact.nodeId()).setLastContactMs(contact.lastContactMs())));
+            return Response.newBuilder().setClusterStatus(result);
+        } catch (IOException e) {
+            return failure(Error.Code.UNAVAILABLE, "no Raft member: " + e.getMessage());
+        }
     }
 
     /** Maps a Ratis failure: not the leader (with a hint), or unavailable for now. */
