@@ -1,1 +1,10 @@
+# Gradle
+.gradle/
+build/
+.kotlin/
 
+# IDE compiler output (VS Code Java / Eclipse JDT)
+bin/
+
+# macOS
+.DS_Store

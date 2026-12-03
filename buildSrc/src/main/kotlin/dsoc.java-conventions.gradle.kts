@@ -1,0 +1,39 @@
+// Conventions shared by every module: Java 25, strict compiler warnings,
+// JUnit for all test suites. See docs/decisions/0004-implementation-language-java.md.
+
+plugins {
+    java
+}
+
+val junitVersion = "6.1.3"
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.encoding = "UTF-8"
+    options.compilerArgs.addAll(listOf("-Xlint:all", "-Werror"))
+}
+
+testing {
+    suites.withType<JvmTestSuite>().configureEach {
+        useJUnitJupiter(junitVersion)
+    }
+}
+
+tasks.withType<Test>().configureEach {
+    // Assertions guard loop-thread confinement and other invariants.
+    jvmArgs("-ea")
+    systemProperty("dsoc.sourceDir", rootDir.absolutePath)
+    testLogging {
+        events("failed", "skipped")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}
