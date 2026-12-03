@@ -326,16 +326,32 @@ public final class DockerCluster implements AutoCloseable {
         return workDir;
     }
 
-    /** Closes clients and removes the containers and network. */
+    /**
+     * Closes clients and removes the containers and network. A slow Docker daemon does not fail
+     * the test: removal is retried, and if it still fails a warning names what to remove by hand.
+     */
     @Override
     public void close() throws IOException {
         for (final RaftClient client : clients) {
             client.close();
         }
         for (long id = 1; id <= size; id++) {
-            Docker.run(60, "rm", "-f", container(id));
+            removeQuietly("rm", "-f", container(id));
         }
-        Docker.run(60, "network", "rm", network);
+        removeQuietly("network", "rm", network);
+    }
+
+    private static void removeQuietly(String... args) {
+        for (int attempt = 1; attempt <= 2; attempt++) {
+            try {
+                if (Docker.run(120, args).ok()) {
+                    return;
+                }
+            } catch (IOException e) {
+                // Retry once, then warn.
+            }
+        }
+        System.err.println("WARNING: could not clean up; run: docker " + String.join(" ", args));
     }
 
     private String container(long id) {
