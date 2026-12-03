@@ -1,7 +1,9 @@
 # ADR-0001: Build and test inside a Linux Docker image
 
-- **Status:** Accepted
+- **Status:** Amended by [ADR-0004](0004-implementation-language-java.md)
 - **Date:** 2026-11-28
+
+> **Amendment (2026-12-01):** After the switch to Java (ADR-0004), builds and tests run natively with `./gradlew` on macOS and Linux, and CI builds natively on an Ubuntu runner. The Docker image is kept, now based on `eclipse-temurin:25-jdk`, for running the build on Linux and for failure injection (`iptables` / `tc netem`, ROADMAP M6), which still needs Linux. The C++-specific reasoning below (epoll, sanitizer toolchains, CMake build volumes) is historical.
 
 ## Context
 
