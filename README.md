@@ -3,7 +3,7 @@ Manage ownership of resources across a cluster of machines
 
 Implemented in Java 25 ([ADR-0004](docs/decisions/0004-implementation-language-java.md)). Consensus uses [Apache Ratis](https://ratis.apache.org) ([ADR-0005](docs/decisions/0005-consensus-apache-ratis.md)); the deployment target is a three-node cluster on GCP Compute Engine ([ADR-0006](docs/decisions/0006-deployment-gcp-compute-engine.md)).
 
-Status: build, configuration, logging and the NIO networking layer are implemented. The Ratis-backed node runtime, leases, fencing and sharding are planned; see [ROADMAP.md](ROADMAP.md).
+Status: build, configuration, logging, the NIO networking layer, and a node runtime that forms a Ratis group (with a placeholder state machine) are implemented. The coordination state machine, client API, leases, fencing and sharding are planned; see [ROADMAP.md](ROADMAP.md).
 
 ## Development
 
@@ -12,11 +12,11 @@ Requirements: JDK 25 (Gradle finds it through toolchains). The Gradle wrapper is
 ```sh
 ./gradlew build             # compile, unit tests, integration tests, packaging
 ./gradlew test              # unit tests only
-./gradlew :tools:integrationTest   # multi-threaded loopback TCP tests
+./gradlew integrationTest   # loopback TCP, in-process Ratis cluster, and multi-process node tests
 ./gradlew installDist       # runnable scripts under */build/install/
 ```
 
-Code compiles with `-Xlint:all -Werror` and tests run with assertions enabled. CI runs `./gradlew check` on every push and pull request.
+Code compiles with `-Xlint:all -Werror` and Error Prone, and tests run with assertions enabled. CI runs `./gradlew check` on every push and pull request.
 
 ### Modules
 
@@ -24,7 +24,8 @@ Code compiles with `-Xlint:all -Werror` and tests run with assertions enabled. C
 |--------|----------|
 | `core` | Configuration parsing, logging |
 | `networking` | NIO event loop, frame codec, TCP connections, reconnecting connector ([docs/networking.md](docs/networking.md)) |
-| `node` | The `dsoc-node` application |
+| `consensus` | Apache Ratis integration: group mapping, safety-checked settings, server, logging bridge ([docs/consensus.md](docs/consensus.md)) |
+| `node` | The `dsoc-node` application; multi-process tests |
 | `tools` | The `dsoc-echo` demo; networking integration tests |
 
 ### Running on Linux
@@ -37,14 +38,19 @@ scripts/dev gradle check    # run ./gradlew check in the container
 scripts/dev shell           # interactive shell in the container
 ```
 
-### Running a node
+### Running a local three-node cluster
 
 ```sh
 ./gradlew :node:installDist
-node/build/install/dsoc-node/bin/dsoc-node --config deployment/configs/local-3node/node1.conf
+# First start of a brand-new cluster: --format creates each node's Raft storage.
+for i in 1 2 3; do
+  node/build/install/dsoc-node/bin/dsoc-node --config deployment/configs/localhost-3node/node$i.conf --format &
+done
 ```
 
-Node configuration is described in [docs/configuration.md](docs/configuration.md). The Ratis-backed node runtime starts in milestone M3; for now the binary validates its configuration and exits.
+The nodes elect a leader within a few seconds (`leader is now node N` in the logs). Stop them with SIGTERM (`kill %1 %2 %3`). Restart them **without** `--format`; their state lives under `/tmp/dsoc/node<N>`. Delete that directory to start over.
+
+Node configuration is described in [docs/configuration.md](docs/configuration.md), and storage formatting in [docs/consensus.md](docs/consensus.md). There is no client API yet (M6): the nodes replicate a placeholder counter that only tests use.
 
 ### Networking demo
 

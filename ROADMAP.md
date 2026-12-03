@@ -60,20 +60,23 @@ Since ADR-0005 this layer carries the **client API** (M6); peer-to-peer Raft tra
 
 ## M3: Node runtime on Ratis
 
-- [ ] `consensus` module: Ratis 3.3.1 dependencies; mapping from `NodeConfig` to Ratis group, peers and properties (group ID from `cluster_id`, peer ID from `node_id`, server bound to `peer_listen`, storage under `<data_dir>/ratis/`).
-- [ ] Safety-relevant Ratis settings set explicitly and asserted at startup (ADR-0005 table).
-- [ ] SLF4J provider that writes Ratis logs into our log sink (no static loggers in our code).
-- [ ] `dsoc-node` runs a Ratis server with a trivial state machine; node lifecycle `STARTING → RUNNING (follower/candidate/leader, from Ratis) → STOPPING`; clean shutdown on SIGTERM.
-- [ ] In-process multi-server integration tests: leader election, replicated writes, leader shutdown → new leader, restarted server catches up.
-- [ ] Track the JDK 25 `sun.misc.Unsafe` warning from Ratis's shaded Netty (ADR-0005); decide on `--sun-misc-unsafe-memory-access`.
-- [ ] Static analysis in the build (Error Prone or SpotBugs), as a partial substitute for TSan-style checking.
+- [x] `consensus` module: Ratis 3.3.1 dependencies (Gradle version catalog); mapping from `NodeConfig` to Ratis group, peers and properties (group ID from `cluster_id`, peer ID from `node_id`, server bound to `peer_listen`, storage under `<data_dir>/ratis/`).
+- [x] Safety-relevant Ratis settings set explicitly and asserted at startup (ADR-0005 table).
+- [x] SLF4J provider that writes Ratis logs into our log sink (no static loggers in our code; the installed sink is the one documented global).
+- [x] `dsoc-node` runs a Ratis server with a placeholder counter state machine; node lifecycle `STARTING → RUNNING → STOPPING → STOPPED` (Raft roles from Ratis, leader changes logged); clean shutdown on SIGTERM.
+- [x] Explicit storage formatting (`--format`): a node refuses to start on empty storage without it, and refuses to format existing storage. Not in the original plan; prevents a wiped node from rejoining and voting twice in a term.
+- [x] In-process multi-server integration tests: leader election, replicated writes, leader shutdown → new leader, restarted server catches up, whole-cluster restart.
+- [x] Multi-process integration tests (`node/src/integrationTest`) and `deployment/configs/localhost-3node` for running three nodes on one machine.
+- [x] JDK 25 `sun.misc.Unsafe` warning from Ratis's shaded Netty: allowed with `--sun-misc-unsafe-memory-access=allow` in the launcher and test JVMs; re-check on every JDK upgrade.
+- [x] Static analysis in the build: Error Prone 2.53.0 on every compile, findings fail the build.
+- [ ] Deferred to M8: exposing membership and failure-suspicion information from Ratis (no consumer until shard rebalancing).
 
-**Exit criteria:** three local `dsoc-node` processes form a Ratis group; killing the leader triggers re-election; restarting a node catches up.
+**Exit criteria:** three local `dsoc-node` processes form a Ratis group; killing the leader triggers re-election; restarting a node catches up. ✔ (Automated in `NodeProcessIntegrationTest` with SIGKILL of the leader; 5 consecutive passing runs. No network-fault injection yet; that is M5.)
 
 ## M4: Coordination state machine and durability
 
 - [ ] protobuf-java (Gradle protobuf plugin) for replicated commands and, later, client messages.
-- [ ] Coordination state machine skeleton: command encoding, deterministic `applyTransaction` (D3), typed results.
+- [ ] Coordination state machine skeleton: command encoding, deterministic `applyTransaction` (D3), typed results. Rejections are returned as results, not failed futures (Ratis logs failed applies at ERROR on every replica).
 - [ ] Thread-safety of state-machine reads (Ratis applies on its updater thread; queries arrive on other threads).
 - [ ] State-machine snapshots: write temp → `force` → atomic rename → `force` the directory; load on startup and on snapshot install.
 - [ ] Note: on macOS, `force` maps to `fsync`, which does not flush the drive's write cache (`F_FULLFSYNC`). Durability claims apply to Linux only.
@@ -120,6 +123,7 @@ Since ADR-0005 this layer carries the **client API** (M6); peer-to-peer Raft tra
 - [ ] Configurable shard count.
 - [ ] Shard ownership transitions committed through Ratis: `OWNED → HANDING_OFF → RELEASED → OWNED(new)`.
 - [ ] Controlled, rate-limited rebalancing driven by committed membership, not raw suspicion.
+- [ ] Expose membership and failure-suspicion information from Ratis (follower last-contact times), deferred from M3.
 
 **Exit criteria:** shard movement after a node failure is close to the theoretical minimum; unowned time is bounded and measured.
 

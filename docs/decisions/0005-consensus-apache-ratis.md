@@ -68,6 +68,15 @@ On 2026-12-02 a throwaway program, outside the repository, ran Ratis 3.3.1 on JD
 - **Logging:** Ratis logs through SLF4J and needs an SLF4J provider at runtime.
 - **Log indexes:** the 5 writes landed at indexes 1, 3, 5, 7 and 9, with Ratis metadata entries in between.
 
+## Follow-up decisions (2026-12-03, ROADMAP M3)
+
+- **`sun.misc.Unsafe` warning:** the node launcher and test JVMs pass `--sun-misc-unsafe-memory-access=allow`. This only silences the JDK 25 warning; the removal risk above still stands.
+- **Explicit storage formatting:** a node creates Raft storage only when started with `--format`, and refuses to start on empty storage otherwise. Ratis would silently format, letting a node with a wiped disk rejoin and vote twice in a term.
+- **Election timeouts:** 1–2 s instead of Ratis's 150–300 ms, to tolerate GC pauses and shared-core VMs; to be tuned with measurements (M10).
+- **SLF4J backend:** our own, forwarding into the node's log sink (no logging framework added).
+
+Details are in [docs/consensus.md](../consensus.md).
+
 ## Tradeoffs
 
 - **The project no longer implements Raft.** AGENTS.md's goal of implementing consensus from first principles is withdrawn. The learning and engineering focus moves to integrating Ratis correctly, the coordination state machine, and verifying the whole system under failures. Project documents must say "uses Apache Ratis", never "implements Raft".

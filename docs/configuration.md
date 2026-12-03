@@ -3,8 +3,11 @@
 Each node process reads one configuration file at startup:
 
 ```sh
-dsoc-node --config /etc/dsoc/node.conf
+dsoc-node --config /etc/dsoc/node.conf            # normal start
+dsoc-node --config /etc/dsoc/node.conf --format   # first start of a brand-new node only
 ```
+
+`--format` creates the node's Raft storage. Without it, a node refuses to start on empty storage, so a wiped or mis-mounted data directory cannot rejoin the cluster unnoticed ([docs/consensus.md](consensus.md#storage-and---format)).
 
 (`./gradlew :node:installDist` produces the `dsoc-node` launcher under `node/build/install/dsoc-node/bin/`.)
 
@@ -35,7 +38,7 @@ member = 3@node3:7001
 | `cluster_id` | yes | Cluster name, 1–64 characters of `[A-Za-z0-9._-]`. The Ratis group ID is derived from it, so nodes with different cluster IDs cannot join each other's group (ROADMAP M3). Clients are checked against it in the client handshake (M6). |
 | `peer_listen` | yes | Local address to bind for node-to-node (Ratis) traffic. |
 | `client_listen` | yes | Local address to bind for client traffic. Must differ from `peer_listen`. |
-| `data_dir` | yes | Directory for persistent state: the Ratis log and metadata (under `ratis/`) and state-machine snapshots. |
+| `data_dir` | yes | Directory for persistent state: the Ratis log and metadata under `ratis/<group-uuid>/` (state-machine snapshots from M4). Must survive restarts. |
 | `log_level` | no | `trace`, `debug`, `info` (default), `warn` or `error`. |
 | `member` | at least one | A cluster member, written `<id>@<host>:<port>`. List **every** member, including this node. The address is what *other* nodes dial, so it can differ from `peer_listen` (for example `0.0.0.0` locally and a DNS name for peers). Repeat the key once per member. IDs and addresses must be unique. |
 
@@ -47,4 +50,9 @@ Hostnames are kept as written and resolved by the networking layer, so the same 
 
 ## Examples
 
-`deployment/configs/local-3node/` holds configs for a local three-node cluster on a Docker network. A unit test checks that they stay valid.
+- `deployment/configs/local-3node/`: a three-node cluster on a Docker network (hostnames `node1`–`node3`).
+- `deployment/configs/localhost-3node/`: a three-node cluster on one machine (loopback, ports 7001–7003, data under `/tmp/dsoc`).
+
+A unit test checks that both sets stay valid.
+
+Election timeouts are not in the config file; they are fixed at 1–2 s for now ([docs/consensus.md](consensus.md#safety-relevant-settings)).
