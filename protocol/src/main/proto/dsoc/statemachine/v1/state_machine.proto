@@ -1,4 +1,4 @@
-// Replicated state machine messages (ROADMAP M4).
+// Replicated state machine messages (ROADMAP M4; client sessions M6).
 //
 // A Command is the payload of one Raft log entry. Every replica applies the
 // same commands in the same order and must produce the same CommandResult, so
@@ -24,8 +24,38 @@ message Command {
   oneof kind {
     RegisterWrite register_write = 1;
     RegisterCompareAndSet register_compare_and_set = 2;
+    OpenSession open_session = 3;
+    KeepAlive keep_alive = 4;
+    CloseSession close_session = 5;
   }
+  // The client session and sequence number (M6). When set, the command takes
+  // effect at most once per (session_id, sequence): a repeated sequence returns
+  // the result recorded the first time. Required for keep_alive and
+  // close_session; not allowed for open_session.
+  SessionRef session = 14;
+  // Wall-clock time in milliseconds since the epoch, read by the node that
+  // submitted the command; 0 if not stamped. Replicas never read clocks: they
+  // advance a monotonic cluster time to max(cluster time, submit_time_ms) and
+  // use it only to expire idle sessions.
+  uint64 submit_time_ms = 15;
 }
+
+message SessionRef {
+  uint64 session_id = 1;
+  uint64 sequence = 2;   // starts at 1; increases with every command
+}
+
+// Opens a client session. Its ID is the log index of this command.
+message OpenSession {
+  // The session expires after this long without a command (cluster time).
+  uint64 timeout_ms = 1;
+}
+
+// Keeps an idle session alive.
+message KeepAlive {}
+
+// Ends a session; its recorded result is discarded.
+message CloseSession {}
 
 // Unconditionally sets a register.
 message RegisterWrite {
@@ -45,8 +75,18 @@ message CommandResult {
   oneof kind {
     RegisterWritten register_written = 1;
     Rejection rejection = 2;
+    SessionOpened session_opened = 3;
+    SessionAck session_ack = 4;
   }
 }
+
+message SessionOpened {
+  uint64 session_id = 1;
+  uint64 timeout_ms = 2;
+}
+
+// Result of keep_alive and close_session.
+message SessionAck {}
 
 // The register's new revision: the Raft log index of the write. Revisions
 // strictly increase across all registers, leaders and restarts.
@@ -62,6 +102,9 @@ message Rejection {
     MALFORMED = 1;             // not a decodable message, or no kind set
     INVALID_ARGUMENT = 2;      // e.g. empty or oversized key, oversized value
     REVISION_MISMATCH = 3;     // compare-and-set precondition failed
+    UNKNOWN_SESSION = 4;       // never opened, closed, or expired; not applied
+    STALE_SEQUENCE = 5;        // sequence below the session's last; not applied
+    RESOURCE_EXHAUSTED = 6;    // too many open sessions
   }
   Code code = 1;
   string message = 2;
@@ -106,15 +149,26 @@ message StateDigest {
   // SHA-256 of the canonical StateSnapshot encoding of the current state.
   bytes sha256 = 2;
   uint64 register_count = 3;
+  uint64 session_count = 4;
 }
 
 // --------------------------------------------------------------- snapshots
 
 // The complete state machine state. Encoded canonically: registers sorted by
-// key, so equal states always produce identical bytes.
+// key and sessions by ID, so equal states always produce identical bytes.
 message StateSnapshot {
   uint64 last_command_index = 1;
   repeated RegisterEntry registers = 2;
+  repeated SessionEntry sessions = 3;
+  uint64 cluster_time_ms = 4;
+}
+
+message SessionEntry {
+  uint64 session_id = 1;
+  uint64 timeout_ms = 2;
+  uint64 last_active_ms = 3;   // cluster time of the session's last command
+  uint64 last_sequence = 4;    // 0 if no command has been applied yet
+  bytes last_result = 5;       // encoded CommandResult for last_sequence
 }
 
 message RegisterEntry {
