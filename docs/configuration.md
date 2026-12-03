@@ -40,6 +40,7 @@ member = 3@node3:7001
 | `client_listen` | yes | Local address to bind for client traffic. Must differ from `peer_listen`. |
 | `data_dir` | yes | Directory for persistent state: the Ratis log and metadata under `ratis/<group-uuid>/` (state-machine snapshots from M4). Must survive restarts. |
 | `log_level` | no | `trace`, `debug`, `info` (default), `warn` or `error`. |
+| `snapshot_threshold` | no | Applied log entries between automatic state-machine snapshots, 1 to 10^9 (default 10000). Lower values shorten restart replay and let the Raft log be purged sooner, at the cost of more snapshot writes. |
 | `member` | at least one | A cluster member, written `<id>@<host>:<port>`. List **every** member, including this node. The address is what *other* nodes dial, so it can differ from `peer_listen` (for example `0.0.0.0` locally and a DNS name for peers). Repeat the key once per member. IDs and addresses must be unique. |
 
 ## Addresses

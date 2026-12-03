@@ -21,6 +21,7 @@ public final class ConfigParser {
 
     private static final int MAX_CLUSTER_ID_LENGTH = 64;
     private static final Pattern CLUSTER_ID = Pattern.compile("[A-Za-z0-9._-]{1,64}");
+    private static final long MAX_SNAPSHOT_THRESHOLD = 1_000_000_000L;
 
     private ConfigParser() {}
 
@@ -61,6 +62,7 @@ public final class ConfigParser {
         private HostPort clientListen;
         private Path dataDir;
         private LogLevel logLevel = LogLevel.INFO;
+        private long snapshotThreshold = NodeConfig.DEFAULT_SNAPSHOT_THRESHOLD;
         private final List<ClusterMember> members = new ArrayList<>();
 
         Parse(String source) {
@@ -78,7 +80,7 @@ public final class ConfigParser {
                 throw new ConfigException(errors);
             }
             return new NodeConfig(
-                    nodeId, clusterId, peerListen, clientListen, dataDir, logLevel, members);
+                    nodeId, clusterId, peerListen, clientListen, dataDir, logLevel, members, snapshotThreshold);
         }
 
         private void parseLine(String raw) {
@@ -146,6 +148,17 @@ public final class ConfigParser {
                                         level -> logLevel = level,
                                         () -> errorAt("log_level must be one of trace, debug,"
                                                 + " info, warn, error; got '" + value + "'"));
+                    }
+                }
+                case "snapshot_threshold" -> {
+                    if (firstOccurrence(key)) {
+                        final Optional<Long> threshold = Numbers.parseUnsigned(value);
+                        if (threshold.isEmpty() || threshold.get() == 0 || threshold.get() > MAX_SNAPSHOT_THRESHOLD) {
+                            errorAt("snapshot_threshold must be an integer from 1 to " + MAX_SNAPSHOT_THRESHOLD
+                                    + ", got '" + value + "'");
+                        } else {
+                            snapshotThreshold = threshold.get();
+                        }
                     }
                 }
                 case "member" ->

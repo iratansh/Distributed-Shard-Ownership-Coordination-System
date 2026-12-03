@@ -179,6 +179,18 @@ class ConfigParserTest {
         expectError(minimalWith("log_level = INFO"), "log_level must be one of");
     }
 
+    @Test
+    void snapshotThresholdDefaultsAndCanBeSet() throws ConfigException {
+        assertEquals(NodeConfig.DEFAULT_SNAPSHOT_THRESHOLD, ConfigParser.parse(MINIMAL, "<config>").snapshotThreshold());
+        assertEquals(64, ConfigParser.parse(minimalWith("snapshot_threshold = 64"), "<config>").snapshotThreshold());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-5", "ten", "1000000001"})
+    void rejectsInvalidSnapshotThreshold(String value) {
+        expectError(minimalWith("snapshot_threshold = " + value), "snapshot_threshold must be an integer from 1 to");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
         "member = node2:7001", "member = 0@node2:7001", "member = 2@node2", "member = x@a:1",
