@@ -32,7 +32,7 @@ offset  size  field
 16      ...   payload    protobuf-encoded message of `type`
 ```
 
-- All header integers are **little-endian**. They are encoded and decoded with explicit shifts, never by `memcpy` of a struct, so the code doesn't depend on struct padding.
+- All header integers are **little-endian**. They are encoded and decoded explicitly at fixed offsets (in Java, little-endian `VarHandle` views over a byte array), never by relying on in-memory struct layout.
 - The decoder rejects frames with a bad magic, an unsupported version or a non-zero reserved field, and closes the connection.
 - A configurable **maximum frame size** (default 16 MiB) is checked before any payload is buffered. Large transfers (such as snapshots) are split into chunks at the protocol level.
 - The connection handshake (ROADMAP M3) exchanges supported protocol versions. A node only sends versions its peer has announced.
@@ -41,7 +41,7 @@ offset  size  field
 ## Tradeoffs
 
 - There is no per-frame checksum in version 1. We rely on TCP's checksum and on protobuf parsing failing on garbage. TCP's 16-bit checksum is weak, so this is a known gap. The `reserved` field leaves room to add CRC32C later without changing the header size. Data written to disk (the WAL) **is** checksummed (ROADMAP M5).
-- Protobuf decoding allocates. If profiling shows this matters, arena allocation or a hand-rolled encoding for the hottest messages (AppendEntries) can be evaluated then, with benchmarks.
+- Protobuf decoding allocates objects, which in Java means GC work. If profiling shows this matters, a hand-rolled encoding for the hottest messages (AppendEntries) can be evaluated then, with benchmarks.
 - A fixed 16-byte header costs 16 bytes per message, which is negligible next to Raft payloads.
 
 ## Consequences

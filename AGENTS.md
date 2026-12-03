@@ -5,7 +5,7 @@
 
 ## 1. Project Overview
 
-Build a high-performance, distributed coordination system in **C++20/23** that manages resource ownership, distributed leases, shard assignment, and cluster membership across multiple machines.
+Build a high-performance, distributed coordination system in **Java (25 LTS)** that manages resource ownership, distributed leases, shard assignment, and cluster membership across multiple machines.
 
 The system is designed to operate as a cluster of independent nodes that coordinate ownership of distributed resources while maintaining consistency and fault tolerance in the presence of node failures, network partitions, and membership changes.
 
@@ -60,15 +60,16 @@ Use the following technologies unless a documented architectural decision justif
 
 | Technology       | Purpose                         |
 | ---------------- | ------------------------------- |
-| C++20            | Primary implementation language |
-| CMake            | Build system                    |
+| Java 25 (LTS)    | Primary implementation language |
+| Gradle (Kotlin DSL) | Build system                 |
 | Linux            | Primary deployment environment  |
 | TCP              | Node-to-node communication      |
-| epoll            | Linux asynchronous I/O          |
+| Java NIO         | Nonblocking I/O (Selector; epoll on Linux) |
 | Protocol Buffers | Message serialization           |
 | Raft             | Distributed consensus           |
-| GoogleTest       | Unit and integration testing    |
-| Google Benchmark | Microbenchmarking               |
+| JUnit (Jupiter)  | Unit and integration testing    |
+| JMH              | Microbenchmarking               |
+| JDK Flight Recorder | Profiling, allocation and GC analysis |
 | Prometheus       | Metrics collection              |
 | Grafana          | Performance visualization       |
 | Docker           | Reproducible deployment         |
@@ -76,17 +77,17 @@ Use the following technologies unless a documented architectural decision justif
 
 ### Important implementation constraints
 
-- Prefer C++ standard library functionality where practical.
+- Prefer the Java standard library (`java.nio`, `java.util.concurrent`) where practical.
 - Avoid unnecessary external dependencies.
-- Use RAII and explicit ownership semantics.
-- Avoid raw owning pointers.
-- Use smart pointers when dynamic ownership is required.
-- Minimize unnecessary heap allocations in latency-sensitive paths.
+- Use `AutoCloseable` and try-with-resources for sockets, files and other resources, with explicit ownership.
+- Prefer immutable value types (records, final fields); confine mutable state to a single owner or thread.
+- Minimize allocation in latency-sensitive paths: allocation rate becomes GC work, and GC work becomes tail latency.
 - Avoid blocking operations in networking event loops.
-- Avoid global mutable state.
+- Avoid global mutable state, including static singletons and static loggers.
 - Make thread ownership and synchronization responsibilities explicit.
+- Account for GC pauses and JIT warm-up in timing assumptions, timeouts and benchmarks.
 
-Do not introduce Boost.Asio, gRPC, or another networking framework without first evaluating whether it conflicts with the goal of implementing the networking layer yourself.
+Do not introduce Netty, gRPC, Vert.x, Akka/Pekko, or another networking framework without first evaluating whether it conflicts with the goal of implementing the networking layer yourself.
 
 ---
 
@@ -96,7 +97,7 @@ The system should be composed of several independent logical components.
 
 ### 4.1 Cluster Node
 
-Each node is an independently running C++ process.
+Each node is an independently running JVM process.
 
 Responsibilities:
 
@@ -175,7 +176,7 @@ The lease manager provides time-limited ownership of resources.
 
 Core operations:
 
-```cpp
+```text
 AcquireLease(resource_id, owner_id);
 RenewLease(lease_id);
 ReleaseLease(lease_id);
@@ -236,7 +237,7 @@ Implement controlled rebalancing with explicit ownership transitions.
 
 ### 4.7 Networking Layer
 
-Implement a custom networking layer using Linux TCP sockets and epoll.
+Implement a custom networking layer using TCP sockets and Java NIO: nonblocking channels driven by a `Selector` (epoll on Linux).
 
 Responsibilities:
 
@@ -317,7 +318,9 @@ Document all assumptions around:
 - Process suspension.
 - Timeout configuration.
 
-Prefer monotonic clocks for local elapsed-time measurements.
+Prefer monotonic clocks (`System.nanoTime()`) for local elapsed-time measurements.
+
+Treat JVM garbage-collection pauses as process suspension: a paused leader or lease holder must not be able to violate safety.
 
 Do not treat wall-clock agreement as a substitute for consensus.
 
@@ -342,6 +345,8 @@ Performance must be measured, not assumed.
 - Queue contention.
 - Thread scheduling.
 - Disk I/O latency.
+- Garbage-collection pauses and allocation rate.
+- JIT warm-up (benchmark steady state separately from startup).
 
 ### 6.2 Concurrency
 
@@ -499,13 +504,16 @@ Measure:
 - Performance during membership changes.
 - Memory consumption over sustained operation.
 
-### 8.5 Sanitizers
+### 8.5 Runtime checks and concurrency testing
 
-Use:
+Java is memory-safe, so memory sanitizers are not needed, but there is no equivalent of ThreadSanitizer. Compensate with:
 
-- AddressSanitizer.
-- UndefinedBehaviorSanitizer.
-- ThreadSanitizer.
+- `javac -Xlint:all -Werror`.
+- Assertions enabled (`-ea`) in every test run.
+- Runtime thread-confinement checks on loop-owned objects.
+- Deterministic simulation testing for consensus (see ADR-0003).
+- jcstress for any lock-free or otherwise subtle concurrent code.
+- Static analysis (Error Prone or SpotBugs) once introduced.
 
 Run these regularly during development.
 
@@ -522,7 +530,10 @@ distributed-coordinator/
 │
 ├── AGENTS.md
 ├── README.md
-├── CMakeLists.txt
+├── settings.gradle.kts      # module list
+├── build.gradle.kts
+├── buildSrc/                # shared Gradle conventions (Java version, lint, tests)
+├── gradlew, gradle/         # Gradle wrapper
 │
 ├── docs/
 │   ├── architecture.md
@@ -533,52 +544,16 @@ distributed-coordinator/
 │   ├── performance.md
 │   └── decisions/
 │
-├── src/
-│   ├── core/
-│   │   ├── node/
-│   │   ├── cluster/
-│   │   └── configuration/
-│   │
-│   ├── consensus/
-│   │   ├── raft/
-│   │   ├── log/
-│   │   └── state_machine/
-│   │
-│   ├── networking/
-│   │   ├── tcp/
-│   │   ├── protocol/
-│   │   └── connection/
-│   │
-│   ├── coordination/
-│   │   ├── leases/
-│   │   ├── ownership/
-│   │   └── fencing/
-│   │
-│   ├── sharding/
-│   │   ├── assignment/
-│   │   └── rebalancing/
-│   │
-│   ├── storage/
-│   │   ├── persistence/
-│   │   └── recovery/
-│   │
-│   ├── observability/
-│   │
-│   └── main.cpp
-│
-├── include/
-│
-├── tests/
-│   ├── unit/
-│   ├── integration/
-│   ├── failure/
-│   └── stress/
-│
-├── benchmarks/
-│
-├── tools/
-│   ├── load_generator/
-│   └── failure_injector/
+├── core/                    # configuration, logging, node identity
+├── networking/              # event loop, framing, TCP connections
+├── consensus/               # Raft core, log, state machine
+├── storage/                 # persistence and recovery
+├── coordination/            # leases, ownership, fencing
+├── sharding/                # assignment, rebalancing
+├── observability/           # metrics
+├── node/                    # the dsoc-node application
+├── tools/                   # echo demo, load generator, failure injector
+├── benchmarks/              # JMH benchmarks
 │
 ├── deployment/
 │   ├── docker/
@@ -587,6 +562,8 @@ distributed-coordinator/
 │
 └── scripts/
 ```
+
+Each module is a Gradle subproject with `src/main/java`, `src/test/java` (unit tests) and, where needed, `src/integrationTest/java` or `src/testFixtures/java`. Packages live under `dsoc.<module>`.
 
 This structure is a starting point, not a requirement to create every directory immediately.
 
@@ -679,10 +656,10 @@ Follow this order.
 
 ### Milestone 1: Foundation
 
-- Initialize CMake project.
-- Configure C++20.
-- Establish source structure.
-- Configure GoogleTest.
+- Initialize Gradle project.
+- Configure the Java 25 toolchain.
+- Establish module structure.
+- Configure JUnit.
 - Implement configuration loading.
 - Implement logging.
 - Establish CI builds.
@@ -691,7 +668,7 @@ Follow this order.
 
 - Implement TCP server.
 - Implement nonblocking sockets.
-- Implement epoll event loop.
+- Implement NIO Selector event loop.
 - Define binary protocol.
 - Implement persistent connections.
 - Implement basic client-server communication.
@@ -800,7 +777,7 @@ Prioritize:
 
 1. Distributed systems correctness.
 2. Understanding the underlying algorithms.
-3. High-performance C++ implementation.
+3. High-performance Java implementation.
 4. Reproducible testing.
 5. Fault tolerance.
 6. Low-latency execution.
@@ -812,4 +789,4 @@ Do not follow an end-to-end tutorial that implements the entire project.
 
 The architecture, implementation decisions, tradeoffs, testing methodology, and performance characteristics should be independently understood and justified.
 
-**The final objective:** Build a genuinely functional, low-latency distributed coordination system in C++ that can manage resource ownership across a cluster, survive node failures, maintain consistency through consensus, and demonstrate its performance through rigorous benchmarking.
+**The final objective:** Build a genuinely functional, low-latency distributed coordination system in Java that can manage resource ownership across a cluster, survive node failures, maintain consistency through consensus, and demonstrate its performance through rigorous benchmarking.

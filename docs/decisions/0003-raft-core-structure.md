@@ -39,7 +39,7 @@ Option 3. The Raft core:
 
 - The driver carries real responsibility: persistence ordering, batching, and turning time into ticks. A bug there can break safety even when the core is correct, so the driver gets its own tests (ROADMAP M5/M6).
 - It's more upfront structure than option 1.
-- Logical ticks hide real-time effects such as GC-like pauses and clock jumps. Those are covered separately by real-process failure tests (ROADMAP M6) and by the lease design (ROADMAP M8).
+- Logical ticks hide real-time effects such as garbage-collection pauses and clock jumps. Those are covered separately by real-process failure tests (ROADMAP M6) and by the lease design (ROADMAP M8).
 
 ## Consequences
 
