@@ -210,6 +210,15 @@ public final class DockerCluster implements AutoCloseable {
         }
     }
 
+    /**
+     * Cuts node {@code id} off from clients but not from its peers (ROADMAP M9): drops incoming
+     * traffic to its client port. Clients must use other nodes until {@link #heal}.
+     */
+    public void isolateFromClients(long id) throws IOException {
+        Docker.check(30, "exec", container(id), "iptables", "-A", "INPUT", "-p", "tcp",
+                "--dport", Integer.toString(CLIENT_PORT), "-j", "DROP");
+    }
+
     /** Adds delay, jitter and packet loss to every node's outgoing traffic. */
     public void degradeNetwork(int delayMillis, int jitterMillis, int lossPercent) throws IOException {
         for (final long id : nodeIds()) {

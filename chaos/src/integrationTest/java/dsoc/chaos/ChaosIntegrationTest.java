@@ -47,15 +47,29 @@ class ChaosIntegrationTest {
 
     @Test
     void randomFaultsProduceOnlyLinearizableHistoriesAndReplicasConverge() throws Exception {
+        run(3, false, "run-", 20);
+    }
+
+    /**
+     * ROADMAP M9: a five-node cluster under an aggressive schedule that also loses a majority and
+     * overlaps faults. The cluster is unavailable while a majority is down, so the progress bar is
+     * lower; safety (linearizability, convergence) must hold all the same.
+     */
+    @Test
+    void fiveNodesSurviveOverlappingFaultsAndMajorityLoss() throws Exception {
+        run(5, true, "five-", 5);
+    }
+
+    private void run(int nodes, boolean aggressive, String prefix, long minOpsPerSecond) throws Exception {
         assumeTrue(DockerCluster.dockerAvailable(), "Docker is not available; skipping the chaos test");
         final long seed = Long.getLong("dsoc.chaos.seed", System.nanoTime());
         final long seconds = Long.getLong("dsoc.chaos.seconds", 30);
-        final Path workDir = Path.of(System.getProperty("dsoc.chaos.workDir")).resolve("run-" + seed);
+        final Path workDir = Path.of(System.getProperty("dsoc.chaos.workDir")).resolve(prefix + seed);
         final Path sourceDir = Path.of(System.getProperty("dsoc.sourceDir"));
         final Path nodeInstall = Path.of(System.getProperty("dsoc.node.install"));
         System.err.printf("chaos: seed=%d duration=%ds workDir=%s%n", seed, seconds, workDir);
 
-        try (DockerCluster cluster = new DockerCluster(sourceDir, nodeInstall, workDir, 3, SNAPSHOT_THRESHOLD)) {
+        try (DockerCluster cluster = new DockerCluster(sourceDir, nodeInstall, workDir, nodes, SNAPSHOT_THRESHOLD)) {
             try {
                 for (final long id : cluster.nodeIds()) {
                     cluster.start(id, true);
@@ -64,7 +78,7 @@ class ChaosIntegrationTest {
                 cluster.awaitLeader(60);
                 final RegisterWorkload workload =
                         new RegisterWorkload(CLIENTS, KEYS, () -> cluster.dsocClient(DsocClient.Options.DEFAULTS));
-                final Nemesis nemesis = new Nemesis(cluster, seed);
+                final Nemesis nemesis = new Nemesis(cluster, seed, aggressive);
 
                 workload.start(seed);
                 try {
@@ -93,7 +107,7 @@ class ChaosIntegrationTest {
 
                 assertReplicasConverge(cluster, client);
                 final long completed = ops.stream().filter(op -> op.outcome() != Op.Outcome.UNKNOWN).count();
-                assertTrue(completed > 20L * seconds, "made progress: " + completed + " completed operations");
+                assertTrue(completed > minOpsPerSecond * seconds, "made progress: " + completed + " completed operations");
                 assertTrue(nemesis.events().size() >= seconds / 10, "injected faults: " + nemesis.events().size());
                 for (final long id : cluster.nodeIds()) {
                     assertTrue(cluster.isRunning(id), "node " + id + " is still running");
