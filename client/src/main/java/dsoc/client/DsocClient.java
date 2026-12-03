@@ -6,22 +6,32 @@ import dsoc.net.protocol.Frame;
 import dsoc.net.protocol.FrameDecoder;
 import dsoc.net.protocol.FrameFormat;
 import dsoc.net.protocol.FrameFormatException;
+import dsoc.protocol.client.v1.AcknowledgeHandoffRequest;
 import dsoc.protocol.client.v1.AcquireLeaseRequest;
 import dsoc.protocol.client.v1.CloseSessionRequest;
+import dsoc.protocol.client.v1.ClusterStatusResult;
 import dsoc.protocol.client.v1.CompareAndSetRequest;
+import dsoc.protocol.client.v1.CreateShardMapRequest;
 import dsoc.protocol.client.v1.Error;
+import dsoc.protocol.client.v1.GetClusterStatusRequest;
 import dsoc.protocol.client.v1.GetOwnerRequest;
+import dsoc.protocol.client.v1.GetShardMapRequest;
+import dsoc.protocol.client.v1.JoinShardMapRequest;
 import dsoc.protocol.client.v1.Hello;
 import dsoc.protocol.client.v1.HelloReply;
 import dsoc.protocol.client.v1.KeepAliveRequest;
 import dsoc.protocol.client.v1.LeaseInfo;
+import dsoc.protocol.client.v1.LeaveShardMapRequest;
+import dsoc.protocol.client.v1.MembershipResult;
 import dsoc.protocol.client.v1.MessageType;
 import dsoc.protocol.client.v1.OpenSessionRequest;
 import dsoc.protocol.client.v1.ReadRequest;
 import dsoc.protocol.client.v1.ReleaseLeaseRequest;
 import dsoc.protocol.client.v1.RenewLeaseRequest;
+import dsoc.protocol.client.v1.RenewMembershipRequest;
 import dsoc.protocol.client.v1.Request;
 import dsoc.protocol.client.v1.Response;
+import dsoc.protocol.client.v1.ShardMapResult;
 import dsoc.protocol.client.v1.WriteRequest;
 import java.io.EOFException;
 import java.io.IOException;
@@ -31,6 +41,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -229,6 +240,118 @@ public final class DsocClient implements AutoCloseable {
             throw unexpected(response);
         }
         return response.getOwner().getHeld() ? Optional.of(owner(response.getOwner().getLease())) : Optional.empty();
+    }
+
+    // ------------------------------------------------------------------- shard maps (M8)
+
+    /** Creates a shard map; a repeat with the same settings returns the existing map. */
+    public synchronized ShardMapView createShardMap(String name, int shardCount, int maxConcurrentMoves)
+            throws DsocException {
+        final Response response = command(Request.newBuilder().setCreateShardMap(CreateShardMapRequest.newBuilder()
+                .setName(name).setShardCount(shardCount).setMaxConcurrentMoves(maxConcurrentMoves)));
+        if (!response.hasShardMap()) {
+            throw unexpected(response);
+        }
+        return shardMap(response.getShardMap());
+    }
+
+    /**
+     * Joins {@code map} as {@code member}. Prefer {@link ShardWorker}, which also renews and
+     * handles handoffs.
+     *
+     * @throws DsocException {@code ALREADY_MEMBER} if a membership with this name is still held
+     */
+    public synchronized MembershipView joinShardMap(String map, String member, Duration duration) throws DsocException {
+        final long sent = System.nanoTime();
+        final Response response = command(Request.newBuilder().setJoinShardMap(
+                JoinShardMapRequest.newBuilder().setMap(map).setMember(member).setDurationMs(duration.toMillis())));
+        if (!response.hasMembership()) {
+            throw unexpected(response);
+        }
+        return membership(response.getMembership(), sent);
+    }
+
+    /** Renews a membership; empty if it is gone (expired or left). */
+    public synchronized Optional<MembershipView> renewMembership(MembershipView membership) throws DsocException {
+        final long sent = System.nanoTime();
+        final Response response = command(Request.newBuilder().setRenewMembership(RenewMembershipRequest.newBuilder()
+                .setMap(membership.map()).setMember(membership.member()).setToken(membership.token())));
+        if (!response.hasMembership()) {
+            throw unexpected(response);
+        }
+        return response.getMembership().getMember()
+                ? Optional.of(membership(response.getMembership(), sent))
+                : Optional.empty();
+    }
+
+    /** Leaves the map; returns false if the membership was already gone. */
+    public synchronized boolean leaveShardMap(MembershipView membership) throws DsocException {
+        final Response response = command(Request.newBuilder().setLeaveShardMap(LeaveShardMapRequest.newBuilder()
+                .setMap(membership.map()).setMember(membership.member()).setToken(membership.token())));
+        if (!response.hasShardMapChanged()) {
+            throw unexpected(response);
+        }
+        return response.getShardMapChanged().getApplied();
+    }
+
+    /** Tells the cluster this member stopped using a handing-off shard. */
+    public synchronized boolean acknowledgeHandoff(String map, int shard, long token) throws DsocException {
+        final Response response = command(Request.newBuilder().setAcknowledgeHandoff(
+                AcknowledgeHandoffRequest.newBuilder().setMap(map).setShard(shard).setToken(token)));
+        if (!response.hasShardMapChanged()) {
+            throw unexpected(response);
+        }
+        return response.getShardMapChanged().getApplied();
+    }
+
+    /** Reads a shard map (linearizable). */
+    public synchronized ShardMapView getShardMap(String map) throws DsocException {
+        ensureOpen();
+        final Response response = call(Request.newBuilder().setGetShardMap(GetShardMapRequest.newBuilder().setMap(map)), false);
+        if (!response.hasShardMap()) {
+            throw unexpected(response);
+        }
+        return shardMap(response.getShardMap());
+    }
+
+    /** The connected node's view of the Raft group (not linearizable; for operators). */
+    public synchronized ClusterStatusView clusterStatus() throws DsocException {
+        ensureOpen();
+        final Response response = call(Request.newBuilder().setGetClusterStatus(GetClusterStatusRequest.getDefaultInstance()), false);
+        if (!response.hasClusterStatus()) {
+            throw unexpected(response);
+        }
+        final ClusterStatusResult status = response.getClusterStatus();
+        final Map<Long, Long> contacts = new LinkedHashMap<>();
+        status.getContactsList().forEach(contact -> contacts.put(contact.getNodeId(), contact.getLastContactMs()));
+        return new ClusterStatusView(status.getNodeId(), status.getRole(), status.getTerm(), status.getLeaderId(),
+                status.getAppliedIndex(), Map.copyOf(contacts));
+    }
+
+    private static MembershipView membership(MembershipResult result, long sentNanos) {
+        return new MembershipView(
+                result.getMap(),
+                result.getMemberName(),
+                result.getToken(),
+                result.getDurationMs(),
+                result.getShardCount(),
+                sentNanos + TimeUnit.MILLISECONDS.toNanos(result.getValidForMs()),
+                result.getShardsList().stream()
+                        .map(s -> new MembershipView.Shard(s.getShard(), s.getToken(), s.getHandingOff()))
+                        .toList());
+    }
+
+    private static ShardMapView shardMap(ShardMapResult result) {
+        return new ShardMapView(
+                result.getName(),
+                result.getShardCount(),
+                result.getMaxConcurrentMoves(),
+                List.copyOf(result.getMembersList()),
+                result.getShardsList().stream()
+                        .map(s -> new ShardMapView.Assignment(s.getShard(), ShardMapView.State.valueOf(s.getState().name()),
+                                s.getOwner(), s.getToken(), s.getTarget()))
+                        .toList(),
+                result.getMoves());
     }
 
     static LeaseOwner owner(LeaseInfo lease) {

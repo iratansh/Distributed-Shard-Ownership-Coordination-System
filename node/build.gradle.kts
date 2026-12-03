@@ -12,6 +12,7 @@ dependencies {
     "integrationTestImplementation"(project(":core"))
     "integrationTestImplementation"(project(":consensus"))
     "integrationTestImplementation"(project(":client"))
+    "integrationTestImplementation"(project(":sharding"))
     "integrationTestImplementation"(project(":networking"))
     "integrationTestImplementation"(libs.ratis.client)
 }

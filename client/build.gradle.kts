@@ -7,6 +7,7 @@ plugins {
 
 dependencies {
     api(project(":protocol"))
+    api(project(":sharding"))
     implementation(project(":networking"))
 
     testImplementation("org.junit.jupiter:junit-jupiter-params")
