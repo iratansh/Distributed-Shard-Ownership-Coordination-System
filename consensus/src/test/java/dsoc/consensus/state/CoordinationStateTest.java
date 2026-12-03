@@ -8,10 +8,14 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
+import dsoc.protocol.statemachine.v1.AcquireLease;
 import dsoc.protocol.statemachine.v1.CloseSession;
 import dsoc.protocol.statemachine.v1.Command;
 import dsoc.protocol.statemachine.v1.CommandResult;
+import dsoc.protocol.statemachine.v1.ExpireLease;
+import dsoc.protocol.statemachine.v1.GetOwner;
 import dsoc.protocol.statemachine.v1.KeepAlive;
+import dsoc.protocol.statemachine.v1.Lease;
 import dsoc.protocol.statemachine.v1.OpenSession;
 import dsoc.protocol.statemachine.v1.Query;
 import dsoc.protocol.statemachine.v1.QueryResult;
@@ -21,6 +25,8 @@ import dsoc.protocol.statemachine.v1.RegisterRead;
 import dsoc.protocol.statemachine.v1.RegisterValue;
 import dsoc.protocol.statemachine.v1.RegisterWrite;
 import dsoc.protocol.statemachine.v1.Rejection;
+import dsoc.protocol.statemachine.v1.ReleaseLease;
+import dsoc.protocol.statemachine.v1.RenewLease;
 import dsoc.protocol.statemachine.v1.SessionEntry;
 import dsoc.protocol.statemachine.v1.SessionRef;
 import dsoc.protocol.statemachine.v1.StateDigestRequest;
@@ -302,6 +308,110 @@ class CoordinationStateTest {
         }
     }
 
+    // --- leases ------------------------------------------------------------------------
+
+    private static ByteBuffer acquire(String resource, String owner, long durationMs) {
+        return encode(Command.newBuilder().setAcquireLease(
+                AcquireLease.newBuilder().setResource(resource).setOwner(owner).setDurationMs(durationMs)).build());
+    }
+
+    private static ByteBuffer renew(String resource, long token) {
+        return encode(Command.newBuilder().setRenewLease(RenewLease.newBuilder().setResource(resource).setToken(token)).build());
+    }
+
+    private static ByteBuffer release(String resource, long token) {
+        return encode(Command.newBuilder().setReleaseLease(ReleaseLease.newBuilder().setResource(resource).setToken(token)).build());
+    }
+
+    private static ByteBuffer expire(String resource, long token, long renewedAt) {
+        return encode(Command.newBuilder().setExpireLease(
+                ExpireLease.newBuilder().setResource(resource).setToken(token).setRenewedAt(renewedAt)).build());
+    }
+
+    private static QueryResult owner(CoordinationState state, String resource) {
+        return state.query(encode(Query.newBuilder().setGetOwner(GetOwner.newBuilder().setResource(resource)).build()));
+    }
+
+    @Test
+    void aLeaseHasOneOwnerAndItsTokenIsTheGrantIndex() {
+        final CoordinationState state = new CoordinationState();
+
+        final Lease lease = state.apply(5, acquire("db", "alice", 10_000)).getLease();
+        assertEquals(5, lease.getToken());
+        assertEquals("alice", lease.getOwner());
+        final CommandResult second = state.apply(6, acquire("db", "bob", 10_000));
+        assertEquals(Rejection.Code.LEASE_HELD, rejectionCode(second));
+        assertEquals(5, second.getRejection().getCurrentRevision(), "reports the holder's token");
+        assertEquals(lease, second.getRejection().getHolder());
+
+        assertTrue(owner(state, "db").getOwner().getHeld());
+        assertEquals(lease, owner(state, "db").getOwner().getLease());
+        assertFalse(owner(state, "other").getOwner().getHeld());
+    }
+
+    @Test
+    void renewalsKeepTheTokenAndOnlyTheHolderCanRenewOrRelease() {
+        final CoordinationState state = new CoordinationState();
+        state.apply(5, acquire("db", "alice", 10_000));
+
+        final Lease renewed = state.apply(9, renew("db", 5)).getLease();
+        assertEquals(5, renewed.getToken());
+        assertEquals(9, renewed.getRenewedAt());
+        assertEquals(Rejection.Code.LEASE_NOT_HELD, rejectionCode(state.apply(10, renew("db", 4))));
+        assertFalse(state.apply(11, release("db", 4)).getLeaseEnded().getEnded());
+        assertTrue(state.apply(12, release("db", 5)).getLeaseEnded().getEnded());
+        assertFalse(owner(state, "db").getOwner().getHeld());
+
+        final Lease next = state.apply(13, acquire("db", "bob", 10_000)).getLease();
+        assertTrue(next.getToken() > renewed.getToken(), "a later grant has a higher fencing token");
+    }
+
+    @Test
+    void anExpiryTakesEffectOnlyForTheRenewalItWasTimedFrom() {
+        final CoordinationState state = new CoordinationState();
+        state.apply(5, acquire("db", "alice", 10_000));
+        state.apply(8, renew("db", 5));
+
+        assertFalse(state.apply(9, expire("db", 5, 5)).getLeaseEnded().getEnded(), "renewed since the timer started");
+        assertTrue(owner(state, "db").getOwner().getHeld());
+        assertFalse(state.apply(10, expire("db", 4, 8)).getLeaseEnded().getEnded(), "wrong token");
+        assertTrue(state.apply(11, expire("db", 5, 8)).getLeaseEnded().getEnded());
+        assertFalse(owner(state, "db").getOwner().getHeld());
+    }
+
+    @Test
+    void invalidLeaseRequestsAreRejected() {
+        final CoordinationState state = new CoordinationState();
+        assertEquals(Rejection.Code.INVALID_ARGUMENT, rejectionCode(state.apply(1, acquire("", "alice", 10_000))));
+        assertEquals(Rejection.Code.INVALID_ARGUMENT, rejectionCode(state.apply(2, acquire("db", "", 10_000))));
+        assertEquals(Rejection.Code.INVALID_ARGUMENT, rejectionCode(state.apply(3, acquire("db", "alice", 999))));
+        assertEquals(Rejection.Code.INVALID_ARGUMENT, rejectionCode(state.apply(4, acquire("db", "alice", 600_001))));
+        assertEquals(0, state.leaseCount());
+    }
+
+    @Test
+    void leasesAreInSnapshotsAndValidatedOnLoad() throws Exception {
+        final CoordinationState state = new CoordinationState();
+        state.apply(5, acquire("b", "bob", 10_000));
+        state.apply(6, acquire("a", "alice", 10_000));
+        state.apply(7, renew("b", 5));
+
+        final StateSnapshot snapshot = state.toSnapshot();
+        assertEquals(List.of("a", "b"), snapshot.getLeasesList().stream().map(Lease::getResource).toList());
+        final CoordinationState restored = CoordinationState.fromSnapshot(StateSnapshot.parseFrom(snapshot.toByteArray()));
+        assertEquals(state.leases(), restored.leases());
+        assertEquals(2, restored.digest().getLeaseCount());
+
+        final Lease a = snapshot.getLeases(0);
+        for (final StateSnapshot bad : List.of(
+                snapshot.toBuilder().setLeases(0, snapshot.getLeases(1)).build(),       // Not sorted.
+                snapshot.toBuilder().setLeases(0, a.toBuilder().setRenewedAt(99)).build(), // Beyond the log.
+                snapshot.toBuilder().setLeases(0, a.toBuilder().setRenewedAt(1)).build(),  // Renewed before granted.
+                snapshot.toBuilder().setLeases(0, a.toBuilder().setDurationMs(1)).build())) {
+            assertThrows(IllegalArgumentException.class, () -> CoordinationState.fromSnapshot(bad), bad::toString);
+        }
+    }
+
     /** One generated log entry. */
     private record Entry(long index, ByteString command) {}
 
@@ -311,6 +421,8 @@ class CoordinationStateTest {
         final Map<String, Long> revisions = new HashMap<>();
         final Map<Long, long[]> sessions = new HashMap<>(); // id -> {timeout, lastActive, lastSequence}
         final Map<Long, String> recorded = new HashMap<>(); // id -> result summary for lastSequence
+        final Map<String, long[]> leases = new HashMap<>(); // resource -> {token, renewedAt, duration}
+        final Map<String, String> owners = new HashMap<>();
         long time;
     }
 
@@ -338,7 +450,7 @@ class CoordinationStateTest {
                     yield "opened:" + index;
                 }
                 case KEEP_ALIVE, CLOSE_SESSION -> "rejected:INVALID_ARGUMENT";
-                default -> registerOp(model, index, command);
+                default -> operation(model, index, command);
             };
         }
         final long id = command.getSession().getSessionId();
@@ -361,10 +473,54 @@ class CoordinationStateTest {
             model.sessions.remove(id);
             return "ack";
         }
-        final String result = command.hasKeepAlive() ? "ack" : registerOp(model, index, command);
+        final String result = command.hasKeepAlive() ? "ack" : operation(model, index, command);
         session[2] = sequence;
         model.recorded.put(id, result);
         return result;
+    }
+
+    private static String operation(Model model, long index, Command command) {
+        return switch (command.getKindCase()) {
+            case ACQUIRE_LEASE -> {
+                final var acquire = command.getAcquireLease();
+                if (acquire.getResource().isEmpty() || acquire.getOwner().isEmpty()
+                        || acquire.getDurationMs() < 1_000 || acquire.getDurationMs() > 600_000) {
+                    yield "rejected:INVALID_ARGUMENT";
+                }
+                if (model.leases.containsKey(acquire.getResource())) {
+                    yield "rejected:LEASE_HELD";
+                }
+                model.leases.put(acquire.getResource(), new long[] {index, index, acquire.getDurationMs()});
+                model.owners.put(acquire.getResource(), acquire.getOwner());
+                yield "lease:" + index + ":" + index;
+            }
+            case RENEW_LEASE -> {
+                final long[] lease = model.leases.get(command.getRenewLease().getResource());
+                if (lease == null || lease[0] != command.getRenewLease().getToken()) {
+                    yield "rejected:LEASE_NOT_HELD";
+                }
+                lease[1] = index;
+                yield "lease:" + lease[0] + ":" + index;
+            }
+            case RELEASE_LEASE -> {
+                final long[] lease = model.leases.get(command.getReleaseLease().getResource());
+                final boolean ended = lease != null && lease[0] == command.getReleaseLease().getToken();
+                if (ended) {
+                    model.leases.remove(command.getReleaseLease().getResource());
+                }
+                yield "ended:" + ended;
+            }
+            case EXPIRE_LEASE -> {
+                final long[] lease = model.leases.get(command.getExpireLease().getResource());
+                final boolean ended = lease != null && lease[0] == command.getExpireLease().getToken()
+                        && lease[1] == command.getExpireLease().getRenewedAt();
+                if (ended) {
+                    model.leases.remove(command.getExpireLease().getResource());
+                }
+                yield "ended:" + ended;
+            }
+            default -> registerOp(model, index, command);
+        };
     }
 
     private static String registerOp(Model model, long index, Command command) {
@@ -391,6 +547,8 @@ class CoordinationStateTest {
             case REJECTION -> "rejected:" + result.getRejection().getCode();
             case SESSION_OPENED -> "opened:" + result.getSessionOpened().getSessionId();
             case SESSION_ACK -> "ack";
+            case LEASE -> "lease:" + result.getLease().getToken() + ":" + result.getLease().getRenewedAt();
+            case LEASE_ENDED -> "ended:" + result.getLeaseEnded().getEnded();
             case KIND_NOT_SET -> "unset";
         };
     }
@@ -408,7 +566,19 @@ class CoordinationStateTest {
             clock += random.nextInt(100) - 20; // Sometimes behind: another node's clock.
             final String key = keys[random.nextInt(keys.length)];
             final String value = "v" + random.nextInt(1000);
-            final Command.Builder command = switch (random.nextInt(14)) {
+            final String resource = random.nextBoolean() ? "x" : "y";
+            final long[] held = shadow.leases.get(resource);
+            final long heldToken = held == null ? 1 + random.nextInt(50) : (random.nextInt(4) == 0 ? held[0] + 1 : held[0]);
+            final long heldRenewal = held == null ? heldToken : (random.nextInt(3) == 0 ? held[1] - 1 : held[1]);
+            final Command.Builder command = switch (random.nextInt(19)) {
+                case 14 -> Command.newBuilder().setAcquireLease(AcquireLease.newBuilder()
+                        .setResource(resource)
+                        .setOwner(random.nextBoolean() ? "o1" : "o2")
+                        .setDurationMs(random.nextInt(10) == 0 ? 5 : 1_000 + random.nextInt(10_000)));
+                case 15 -> Command.newBuilder().setRenewLease(RenewLease.newBuilder().setResource(resource).setToken(heldToken));
+                case 16 -> Command.newBuilder().setReleaseLease(ReleaseLease.newBuilder().setResource(resource).setToken(heldToken));
+                case 17, 18 -> Command.newBuilder().setExpireLease(ExpireLease.newBuilder()
+                        .setResource(resource).setToken(heldToken).setRenewedAt(heldRenewal));
                 case 0 -> null; // Malformed bytes.
                 case 1 -> Command.newBuilder().setRegisterWrite(
                         RegisterWrite.newBuilder().setKey("").setValue(ByteString.copyFromUtf8(value)));
@@ -484,6 +654,7 @@ class CoordinationStateTest {
             }
             assertEquals(model.sessions.size(), full.sessionCount(), "seed " + seed);
             assertEquals(model.time, full.clusterTimeMs(), "seed " + seed);
+            assertEquals(model.leases.size(), full.leaseCount(), "seed " + seed);
             for (final Map.Entry<String, String> entry : model.values.entrySet()) {
                 assertEquals(entry.getValue(), read(full, entry.getKey()).getValue().toStringUtf8(), "seed " + seed);
                 assertEquals((long) model.revisions.get(entry.getKey()), read(full, entry.getKey()).getRevision());

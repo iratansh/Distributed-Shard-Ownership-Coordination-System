@@ -324,6 +324,7 @@ final class ClientService implements AutoCloseable {
                     .setTimeoutMs(result.getSessionOpened().getTimeoutMs()));
             case SESSION_ACK -> Response.newBuilder().setAck(AckResult.getDefaultInstance());
             case REJECTION -> rejection(result.getRejection());
+            case LEASE, LEASE_ENDED -> failure(Error.Code.BAD_REQUEST, "leases are not served by the client API yet");
             case KIND_NOT_SET -> failure(Error.Code.UNAVAILABLE, "empty state-machine result");
         };
     }
@@ -356,7 +357,8 @@ final class ClientService implements AutoCloseable {
             case STALE_SEQUENCE -> failure(Error.Code.STALE_SEQUENCE, rejection.getMessage());
             case INVALID_ARGUMENT -> failure(Error.Code.INVALID_ARGUMENT, rejection.getMessage());
             case RESOURCE_EXHAUSTED -> failure(Error.Code.RESOURCE_EXHAUSTED, rejection.getMessage());
-            case MALFORMED, CODE_UNSPECIFIED, UNRECOGNIZED -> failure(Error.Code.BAD_REQUEST, rejection.getMessage());
+            case MALFORMED, CODE_UNSPECIFIED, UNRECOGNIZED, LEASE_HELD, LEASE_NOT_HELD ->
+                    failure(Error.Code.BAD_REQUEST, rejection.getMessage());
         };
     }
 

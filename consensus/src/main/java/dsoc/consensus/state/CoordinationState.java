@@ -2,9 +2,14 @@ package dsoc.consensus.state;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
+import dsoc.protocol.statemachine.v1.AcquireLease;
 import dsoc.protocol.statemachine.v1.Command;
 import dsoc.protocol.statemachine.v1.CommandResult;
+import dsoc.protocol.statemachine.v1.ExpireLease;
+import dsoc.protocol.statemachine.v1.Lease;
+import dsoc.protocol.statemachine.v1.LeaseEnded;
 import dsoc.protocol.statemachine.v1.OpenSession;
+import dsoc.protocol.statemachine.v1.Owner;
 import dsoc.protocol.statemachine.v1.Query;
 import dsoc.protocol.statemachine.v1.QueryResult;
 import dsoc.protocol.statemachine.v1.RegisterCompareAndSet;
@@ -14,6 +19,8 @@ import dsoc.protocol.statemachine.v1.RegisterValue;
 import dsoc.protocol.statemachine.v1.RegisterWrite;
 import dsoc.protocol.statemachine.v1.RegisterWritten;
 import dsoc.protocol.statemachine.v1.Rejection;
+import dsoc.protocol.statemachine.v1.ReleaseLease;
+import dsoc.protocol.statemachine.v1.RenewLease;
 import dsoc.protocol.statemachine.v1.SessionAck;
 import dsoc.protocol.statemachine.v1.SessionEntry;
 import dsoc.protocol.statemachine.v1.SessionOpened;
@@ -25,7 +32,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.TreeSet;
 
@@ -58,6 +67,12 @@ import java.util.TreeSet;
  * Gaps are allowed: a client that gives up on a request may move on to the next sequence. Only the
  * last result is recorded, so a client has one command outstanding per session.
  *
+ * <p><b>Leases (ROADMAP M7).</b> A lease gives one owner a resource. Its fencing token is the log
+ * index of the grant, so a later grant always has a higher token (ROADMAP D4). The state never
+ * expires a lease by itself: only an {@code ExpireLease} command does, which the leader submits
+ * when its monotonic timer for the lease runs out, and which has no effect if the lease was
+ * renewed or re-granted since the timer started. See {@code LeaseKeeper} and ADR-0010.
+ *
  * <p><b>Time.</b> Sessions expire after their timeout without a command. Replicas never read a
  * clock: each command may carry the submitting node's wall-clock time, and the state keeps a
  * monotonic <em>cluster time</em>, the largest time seen so far. Clock skew between nodes can only
@@ -77,6 +92,11 @@ public final class CoordinationState {
     public static final long MIN_SESSION_TIMEOUT_MS = 1_000;
     public static final long MAX_SESSION_TIMEOUT_MS = 3_600_000;
     public static final int MAX_SESSIONS = 100_000;
+    public static final int MAX_RESOURCE_BYTES = 256;
+    public static final int MAX_OWNER_BYTES = 256;
+    public static final long MIN_LEASE_MS = 1_000;
+    public static final long MAX_LEASE_MS = 600_000;
+    public static final int MAX_LEASES = 100_000;
 
     private record Register(ByteString value, long revision) {}
 
@@ -104,6 +124,7 @@ public final class CoordinationState {
     // Sorted, so snapshots are canonical: equal states encode to identical bytes.
     private final TreeMap<String, Register> registers = new TreeMap<>();
     private final TreeMap<Long, Session> sessions = new TreeMap<>();
+    private final TreeMap<String, Lease> leases = new TreeMap<>();
     // Sessions ordered by expiry time, then ID, for expiring them in order.
     private final TreeSet<Session> byExpiry = new TreeSet<>(
             Comparator.comparingLong(Session::expiresAtMs).thenComparingLong(session -> session.id));
@@ -121,6 +142,20 @@ public final class CoordinationState {
 
     public int sessionCount() {
         return sessions.size();
+    }
+
+    public int leaseCount() {
+        return leases.size();
+    }
+
+    /** The lease on {@code resource}, if one is held. */
+    public Optional<Lease> lease(String resource) {
+        return Optional.ofNullable(leases.get(resource));
+    }
+
+    /** Every held lease, sorted by resource. */
+    public List<Lease> leases() {
+        return List.copyOf(leases.values());
     }
 
     /** The largest command time seen so far (ms since the epoch), or 0. */
@@ -198,13 +233,99 @@ public final class CoordinationState {
         return result;
     }
 
-    /** Executes a register command (no session handling). */
+    /** Executes a register or lease command (no session handling). */
     private CommandResult execute(long index, Command command) {
         return switch (command.getKindCase()) {
             case REGISTER_WRITE -> write(index, command.getRegisterWrite());
             case REGISTER_COMPARE_AND_SET -> compareAndSet(index, command.getRegisterCompareAndSet());
-            default -> throw new IllegalStateException("not a register command: " + command.getKindCase());
+            case ACQUIRE_LEASE -> acquire(index, command.getAcquireLease());
+            case RENEW_LEASE -> renew(index, command.getRenewLease());
+            case RELEASE_LEASE -> release(command.getReleaseLease());
+            case EXPIRE_LEASE -> expire(command.getExpireLease());
+            default -> throw new IllegalStateException("not a register or lease command: " + command.getKindCase());
         };
+    }
+
+    private CommandResult acquire(long index, AcquireLease acquire) {
+        final Rejection invalid = validateName("resource", acquire.getResource(), MAX_RESOURCE_BYTES);
+        if (invalid != null) {
+            return CommandResult.newBuilder().setRejection(invalid).build();
+        }
+        final Rejection invalidOwner = validateName("owner", acquire.getOwner(), MAX_OWNER_BYTES);
+        if (invalidOwner != null) {
+            return CommandResult.newBuilder().setRejection(invalidOwner).build();
+        }
+        if (acquire.getDurationMs() < MIN_LEASE_MS || acquire.getDurationMs() > MAX_LEASE_MS) {
+            return rejected(Rejection.Code.INVALID_ARGUMENT,
+                    "lease duration must be from " + MIN_LEASE_MS + " to " + MAX_LEASE_MS + " ms", 0);
+        }
+        final Lease current = leases.get(acquire.getResource());
+        if (current != null) {
+            return CommandResult.newBuilder()
+                    .setRejection(rejection(Rejection.Code.LEASE_HELD, "held by " + current.getOwner(), current.getToken())
+                            .toBuilder()
+                            .setHolder(current))
+                    .build();
+        }
+        if (leases.size() >= MAX_LEASES) {
+            return rejected(Rejection.Code.RESOURCE_EXHAUSTED, "too many leases", 0);
+        }
+        final Lease lease = Lease.newBuilder()
+                .setResource(acquire.getResource())
+                .setOwner(acquire.getOwner())
+                .setToken(index)
+                .setDurationMs(acquire.getDurationMs())
+                .setRenewedAt(index)
+                .build();
+        leases.put(lease.getResource(), lease);
+        return CommandResult.newBuilder().setLease(lease).build();
+    }
+
+    private CommandResult renew(long index, RenewLease renew) {
+        final Lease current = leases.get(renew.getResource());
+        if (current == null || current.getToken() != renew.getToken()) {
+            return rejected(Rejection.Code.LEASE_NOT_HELD, "token " + renew.getToken() + " does not hold "
+                    + renew.getResource(), current == null ? 0 : current.getToken());
+        }
+        final Lease renewed = current.toBuilder().setRenewedAt(index).build();
+        leases.put(renewed.getResource(), renewed);
+        return CommandResult.newBuilder().setLease(renewed).build();
+    }
+
+    private CommandResult release(ReleaseLease release) {
+        final Lease current = leases.get(release.getResource());
+        final boolean ended = current != null && current.getToken() == release.getToken();
+        if (ended) {
+            leases.remove(release.getResource());
+        }
+        return leaseEnded(release.getResource(), ended);
+    }
+
+    private CommandResult expire(ExpireLease expire) {
+        final Lease current = leases.get(expire.getResource());
+        final boolean ended = current != null
+                && current.getToken() == expire.getToken()
+                && current.getRenewedAt() == expire.getRenewedAt();
+        if (ended) {
+            leases.remove(expire.getResource());
+        }
+        return leaseEnded(expire.getResource(), ended);
+    }
+
+    private static CommandResult leaseEnded(String resource, boolean ended) {
+        return CommandResult.newBuilder()
+                .setLeaseEnded(LeaseEnded.newBuilder().setEnded(ended).setResource(resource))
+                .build();
+    }
+
+    private static Rejection validateName(String what, String name, int maxBytes) {
+        if (name.isEmpty()) {
+            return rejection(Rejection.Code.INVALID_ARGUMENT, what + " must not be empty", 0);
+        }
+        if (name.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
+            return rejection(Rejection.Code.INVALID_ARGUMENT, what + " exceeds " + maxBytes + " bytes", 0);
+        }
+        return null;
     }
 
     private CommandResult openSession(long index, OpenSession open) {
@@ -258,6 +379,14 @@ public final class CoordinationState {
         return switch (decoded.getKindCase()) {
             case REGISTER_READ -> read(decoded.getRegisterRead());
             case STATE_DIGEST -> QueryResult.newBuilder().setStateDigest(digest()).build();
+            case GET_OWNER -> {
+                final Lease lease = leases.get(decoded.getGetOwner().getResource());
+                final Owner.Builder owner = Owner.newBuilder().setHeld(lease != null);
+                if (lease != null) {
+                    owner.setLease(lease);
+                }
+                yield QueryResult.newBuilder().setOwner(owner).build();
+            }
             case KIND_NOT_SET -> QueryResult.newBuilder()
                     .setRejection(rejection(Rejection.Code.MALFORMED, "query has no recognized kind", 0))
                     .build();
@@ -283,6 +412,7 @@ public final class CoordinationState {
                     .setLastSequence(session.lastSequence)
                     .setLastResult(session.lastResult));
         }
+        snapshot.addAllLeases(leases.values());
         return snapshot.build();
     }
 
@@ -323,6 +453,23 @@ public final class CoordinationState {
             state.byExpiry.add(session);
             previousSession = entry.getSessionId();
         }
+        String previousResource = null;
+        for (final Lease lease : snapshot.getLeasesList()) {
+            if (previousResource != null && previousResource.compareTo(lease.getResource()) >= 0) {
+                throw new IllegalArgumentException("snapshot leases are not strictly sorted at " + lease.getResource());
+            }
+            if (lease.getToken() < 1 || lease.getRenewedAt() < lease.getToken() || lease.getRenewedAt() > state.lastCommandIndex) {
+                throw new IllegalArgumentException("snapshot lease on " + lease.getResource() + " has token "
+                        + lease.getToken() + " and renewal " + lease.getRenewedAt() + " outside [1, "
+                        + state.lastCommandIndex + "]");
+            }
+            if (lease.getDurationMs() < MIN_LEASE_MS || lease.getDurationMs() > MAX_LEASE_MS) {
+                throw new IllegalArgumentException("snapshot lease on " + lease.getResource() + " has duration "
+                        + lease.getDurationMs());
+            }
+            state.leases.put(lease.getResource(), lease);
+            previousResource = lease.getResource();
+        }
         String previousKey = null;
         for (final RegisterEntry entry : snapshot.getRegistersList()) {
             if (previousKey != null && previousKey.compareTo(entry.getKey()) >= 0) {
@@ -351,6 +498,7 @@ public final class CoordinationState {
                 .setSha256(ByteString.copyFrom(sha256.digest(toSnapshot().toByteArray())))
                 .setRegisterCount(registers.size())
                 .setSessionCount(sessions.size())
+                .setLeaseCount(leases.size())
                 .build();
     }
 

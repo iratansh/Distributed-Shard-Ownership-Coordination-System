@@ -1,4 +1,4 @@
-// Replicated state machine messages (ROADMAP M4; client sessions M6).
+// Replicated state machine messages (ROADMAP M4; client sessions M6; leases M7).
 //
 // A Command is the payload of one Raft log entry. Every replica applies the
 // same commands in the same order and must produce the same CommandResult, so
@@ -27,6 +27,10 @@ message Command {
     OpenSession open_session = 3;
     KeepAlive keep_alive = 4;
     CloseSession close_session = 5;
+    AcquireLease acquire_lease = 6;
+    RenewLease renew_lease = 7;
+    ReleaseLease release_lease = 8;
+    ExpireLease expire_lease = 9;
   }
   // The client session and sequence number (M6). When set, the command takes
   // effect at most once per (session_id, sequence): a repeated sequence returns
@@ -57,6 +61,36 @@ message KeepAlive {}
 // Ends a session; its recorded result is discarded.
 message CloseSession {}
 
+// Grants a lease on a free resource. The lease's fencing token is the log
+// index of this command (ROADMAP D4).
+message AcquireLease {
+  string resource = 1;
+  string owner = 2;          // the holder's identity, reported by GetOwner
+  uint64 duration_ms = 3;
+}
+
+// Extends the lease holding `token`.
+message RenewLease {
+  string resource = 1;
+  uint64 token = 2;
+}
+
+// Gives up the lease holding `token`.
+message ReleaseLease {
+  string resource = 1;
+  uint64 token = 2;
+}
+
+// Ends a lease whose time ran out. Submitted only by the leader, when its
+// monotonic timer for the lease expires; replicas never decide expiry
+// themselves. No effect unless the lease still holds `token` and was last
+// granted or renewed at `renewed_at`.
+message ExpireLease {
+  string resource = 1;
+  uint64 token = 2;
+  uint64 renewed_at = 3;
+}
+
 // Unconditionally sets a register.
 message RegisterWrite {
   string key = 1;
@@ -77,7 +111,25 @@ message CommandResult {
     Rejection rejection = 2;
     SessionOpened session_opened = 3;
     SessionAck session_ack = 4;
+    Lease lease = 5;             // acquire_lease, renew_lease
+    LeaseEnded lease_ended = 6;  // release_lease, expire_lease
   }
+}
+
+// A lease as held in the state.
+message Lease {
+  string resource = 1;
+  string owner = 2;
+  uint64 token = 3;          // fencing token: log index of the grant
+  uint64 duration_ms = 4;
+  uint64 renewed_at = 5;     // log index of the grant or the last renewal
+}
+
+// Result of release_lease and expire_lease. `ended` is false if the lease no
+// longer held the token (already released, expired or re-granted).
+message LeaseEnded {
+  bool ended = 1;
+  string resource = 2;
 }
 
 message SessionOpened {
@@ -104,12 +156,17 @@ message Rejection {
     REVISION_MISMATCH = 3;     // compare-and-set precondition failed
     UNKNOWN_SESSION = 4;       // never opened, closed, or expired; not applied
     STALE_SEQUENCE = 5;        // sequence below the session's last; not applied
-    RESOURCE_EXHAUSTED = 6;    // too many open sessions
+    RESOURCE_EXHAUSTED = 6;    // too many open sessions or leases
+    LEASE_HELD = 7;            // acquire: held by someone else (token in current_revision)
+    LEASE_NOT_HELD = 8;        // renew: the token no longer holds the lease
   }
   Code code = 1;
   string message = 2;
   // For REVISION_MISMATCH: the register's revision at the time (0 = absent).
+  // For LEASE_HELD and LEASE_NOT_HELD: the current lease's token (0 = free).
   uint64 current_revision = 3;
+  // For LEASE_HELD: the lease that holds the resource.
+  Lease holder = 4;
 }
 
 // ----------------------------------------------------------------- queries
@@ -119,7 +176,12 @@ message Query {
   oneof kind {
     RegisterRead register_read = 1;
     StateDigestRequest state_digest = 2;
+    GetOwner get_owner = 3;
   }
+}
+
+message GetOwner {
+  string resource = 1;
 }
 
 message RegisterRead {
@@ -134,7 +196,13 @@ message QueryResult {
     RegisterValue register_value = 1;
     StateDigest state_digest = 2;
     Rejection rejection = 3;
+    Owner owner = 4;
   }
+}
+
+message Owner {
+  bool held = 1;
+  Lease lease = 2;           // set if held
 }
 
 message RegisterValue {
@@ -150,6 +218,7 @@ message StateDigest {
   bytes sha256 = 2;
   uint64 register_count = 3;
   uint64 session_count = 4;
+  uint64 lease_count = 5;
 }
 
 // --------------------------------------------------------------- snapshots
@@ -161,6 +230,7 @@ message StateSnapshot {
   repeated RegisterEntry registers = 2;
   repeated SessionEntry sessions = 3;
   uint64 cluster_time_ms = 4;
+  repeated Lease leases = 5;   // sorted by resource
 }
 
 message SessionEntry {
