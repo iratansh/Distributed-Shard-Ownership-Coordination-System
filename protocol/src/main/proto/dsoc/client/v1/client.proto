@@ -1,0 +1,161 @@
+// Client protocol (ROADMAP M6, ADR-0009).
+//
+// Carried in ADR-0002 frames on a node's client_listen address. The frame
+// header's `type` field holds a MessageType; the payload is the matching
+// message. A connection starts with Hello / HelloReply; after a successful
+// handshake the client sends Requests and the node answers each with a
+// Response carrying the same request_id, in any order.
+//
+// Compatibility: clients and nodes of different versions talk to each other,
+// so these messages follow protobuf's evolution rules strictly: never reuse or
+// renumber a field, never change a field's type.
+
+syntax = "proto3";
+
+package dsoc.client.v1;
+
+option java_package = "dsoc.protocol.client.v1";
+option java_multiple_files = true;
+
+// Values of the frame header's `type` field.
+enum MessageType {
+  MESSAGE_TYPE_UNSPECIFIED = 0;
+  HELLO = 1;
+  HELLO_REPLY = 2;
+  REQUEST = 3;
+  RESPONSE = 4;
+}
+
+// ---------------------------------------------------------------- handshake
+
+message Hello {
+  uint32 protocol_version = 1;   // the client's protocol version (currently 1)
+  string cluster_id = 2;         // must match the node's cluster_id
+}
+
+message HelloReply {
+  oneof result {
+    Welcome welcome = 1;
+    Error error = 2;             // WRONG_CLUSTER or UNSUPPORTED_VERSION; the node then closes
+  }
+}
+
+message Welcome {
+  uint32 protocol_version = 1;
+  uint64 node_id = 2;
+}
+
+// ----------------------------------------------------------------- requests
+
+message Request {
+  // Chosen by the client and echoed in the Response.
+  uint64 request_id = 1;
+  // Exactly-once: write, compare_and_set, keep_alive and close_session carry
+  // the client's session and a sequence number (1, 2, 3, ...). Resending the
+  // same (session_id, sequence) never applies the command twice: it returns
+  // the result of the first application. read and open_session ignore these.
+  uint64 session_id = 2;
+  uint64 sequence = 3;
+  oneof op {
+    OpenSessionRequest open_session = 10;
+    KeepAliveRequest keep_alive = 11;
+    CloseSessionRequest close_session = 12;
+    WriteRequest write = 13;
+    CompareAndSetRequest compare_and_set = 14;
+    ReadRequest read = 15;
+  }
+}
+
+message OpenSessionRequest {
+  uint64 timeout_ms = 1;   // 0 = the node's default; clamped to the allowed range
+}
+
+message KeepAliveRequest {}
+
+message CloseSessionRequest {}
+
+message WriteRequest {
+  string key = 1;
+  bytes value = 2;
+}
+
+// Writes only if the register's revision equals expected_revision (0 = the
+// register must not exist).
+message CompareAndSetRequest {
+  string key = 1;
+  uint64 expected_revision = 2;
+  bytes value = 3;
+}
+
+// A linearizable read.
+message ReadRequest {
+  string key = 1;
+}
+
+// ---------------------------------------------------------------- responses
+
+message Response {
+  uint64 request_id = 1;
+  oneof result {
+    SessionOpenedResult session_opened = 10;
+    AckResult ack = 11;
+    WriteResult write = 12;
+    CompareAndSetResult compare_and_set = 13;
+    ReadResult read = 14;
+    Error error = 15;
+  }
+}
+
+message SessionOpenedResult {
+  uint64 session_id = 1;
+  uint64 timeout_ms = 2;
+}
+
+// Result of keep_alive and close_session.
+message AckResult {}
+
+message WriteResult {
+  uint64 revision = 1;   // the register's new revision (a Raft log index)
+}
+
+message CompareAndSetResult {
+  bool succeeded = 1;
+  // If succeeded, the register's new revision; otherwise its current one.
+  uint64 revision = 2;
+}
+
+message ReadResult {
+  bool found = 1;
+  bytes value = 2;
+  uint64 revision = 3;   // 0 if not found
+}
+
+message Error {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    // This node is not the leader; retry at leader_hint (0 = unknown). For a
+    // command, retry with the same sequence: it may already have been applied.
+    NOT_LEADER = 1;
+    // No answer in time (election, lost quorum, overload). For a command, the
+    // outcome is unknown: retry with the same sequence.
+    UNAVAILABLE = 2;
+    // The session expired, was closed, or never existed. This attempt was not
+    // applied (an earlier attempt with the same sequence may have been).
+    UNKNOWN_SESSION = 3;
+    // The sequence is below the session's last one. Not applied.
+    STALE_SEQUENCE = 4;
+    // Invalid key, value, timeout, or missing session. Not applied.
+    INVALID_ARGUMENT = 5;
+    // Not a well-formed request.
+    BAD_REQUEST = 6;
+    // Too many sessions or requests in flight. Not applied.
+    RESOURCE_EXHAUSTED = 7;
+    // Handshake: the node belongs to a different cluster.
+    WRONG_CLUSTER = 8;
+    // Handshake: the node does not speak this protocol version.
+    UNSUPPORTED_VERSION = 9;
+  }
+  Code code = 1;
+  string message = 2;
+  uint64 leader_hint = 3;   // NOT_LEADER: the leader's node ID, if known
+}
