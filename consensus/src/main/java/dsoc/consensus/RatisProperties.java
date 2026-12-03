@@ -10,6 +10,7 @@ import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.grpc.GrpcConfigKeys;
 import org.apache.ratis.rpc.SupportedRpcType;
 import org.apache.ratis.server.RaftServerConfigKeys;
+import org.apache.ratis.util.SizeInBytes;
 import org.apache.ratis.util.TimeDuration;
 
 /**
@@ -26,6 +27,8 @@ public final class RatisProperties {
 
     /** Snapshot files kept per node; older ones are deleted after each new snapshot. */
     public static final int SNAPSHOTS_RETAINED = 2;
+    /** Segments are preallocated in chunks of at most this size (Ratis's default). */
+    static final long PREALLOCATED_MAX_BYTES = 4L * 1024 * 1024;
 
     private RatisProperties() {}
 
@@ -50,6 +53,19 @@ public final class RatisProperties {
         RaftServerConfigKeys.Snapshot.setCreationGap(
                 properties, Math.min(options.snapshotThreshold(), RaftServerConfigKeys.Snapshot.CREATION_GAP_DEFAULT));
         RaftServerConfigKeys.Snapshot.setRetentionFileNum(properties, SNAPSHOTS_RETAINED);
+
+        // Log purging (ROADMAP M9). Ratis purges whole closed segments, so the segment size bounds
+        // how much log outlives a snapshot. Purge up to the snapshot even while a follower lags or
+        // is down (it then installs the snapshot), so the log stays bounded through long outages;
+        // keep the last snapshot threshold's worth of entries, so a briefly lagging follower still
+        // catches up from the log.
+        RaftServerConfigKeys.Log.setSegmentSizeMax(properties, SizeInBytes.valueOf(options.logSegmentBytes()));
+        RaftServerConfigKeys.Log.setPreallocatedSize(
+                properties, SizeInBytes.valueOf(Math.min(options.logSegmentBytes(), PREALLOCATED_MAX_BYTES)));
+        RaftServerConfigKeys.Log.setPurgeUptoSnapshotIndex(properties, true);
+        RaftServerConfigKeys.Log.setPurgePreservationLogNum(properties, options.snapshotThreshold());
+        RaftServerConfigKeys.Log.setPurgeGap(
+                properties, (int) Math.min(options.snapshotThreshold(), RaftServerConfigKeys.Snapshot.CREATION_GAP_DEFAULT));
 
         // Safety-relevant settings (ADR-0005). Checked again by requireSafe().
         RaftServerConfigKeys.Log.setUnsafeFlushEnabled(properties, false);

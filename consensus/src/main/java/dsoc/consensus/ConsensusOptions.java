@@ -16,6 +16,7 @@ import org.apache.ratis.conf.RaftProperties;
  * @param electionTimeoutMin lower bound of the randomized election timeout
  * @param electionTimeoutMax upper bound of the randomized election timeout
  * @param snapshotThreshold applied log entries between automatic state-machine snapshots
+ * @param logSegmentBytes maximum size of one Raft log segment; the log is purged in whole segments
  * @param overrides extra Ratis properties applied last, for tests (for example small log segments
  *     to exercise log purging). The safety check still runs afterwards, so overrides cannot weaken
  *     the settings in ADR-0005.
@@ -24,10 +25,11 @@ public record ConsensusOptions(
         Duration electionTimeoutMin,
         Duration electionTimeoutMax,
         long snapshotThreshold,
+        long logSegmentBytes,
         Consumer<RaftProperties> overrides) {
 
-    public static final ConsensusOptions DEFAULTS =
-            new ConsensusOptions(Duration.ofSeconds(1), Duration.ofSeconds(2), 10_000, properties -> {});
+    public static final ConsensusOptions DEFAULTS = new ConsensusOptions(
+            Duration.ofSeconds(1), Duration.ofSeconds(2), 10_000, 8L * 1024 * 1024, properties -> {});
 
     public ConsensusOptions {
         Objects.requireNonNull(electionTimeoutMin, "electionTimeoutMin");
@@ -42,17 +44,24 @@ public record ConsensusOptions(
         if (snapshotThreshold < 1) {
             throw new IllegalArgumentException("snapshotThreshold must be positive");
         }
+        if (logSegmentBytes < 64 * 1024) {
+            throw new IllegalArgumentException("logSegmentBytes must be at least 64 KiB");
+        }
     }
 
     public ConsensusOptions withElectionTimeouts(Duration min, Duration max) {
-        return new ConsensusOptions(min, max, snapshotThreshold, overrides);
+        return new ConsensusOptions(min, max, snapshotThreshold, logSegmentBytes, overrides);
     }
 
     public ConsensusOptions withSnapshotThreshold(long threshold) {
-        return new ConsensusOptions(electionTimeoutMin, electionTimeoutMax, threshold, overrides);
+        return new ConsensusOptions(electionTimeoutMin, electionTimeoutMax, threshold, logSegmentBytes, overrides);
+    }
+
+    public ConsensusOptions withLogSegmentBytes(long bytes) {
+        return new ConsensusOptions(electionTimeoutMin, electionTimeoutMax, snapshotThreshold, bytes, overrides);
     }
 
     public ConsensusOptions withOverrides(Consumer<RaftProperties> newOverrides) {
-        return new ConsensusOptions(electionTimeoutMin, electionTimeoutMax, snapshotThreshold, newOverrides);
+        return new ConsensusOptions(electionTimeoutMin, electionTimeoutMax, snapshotThreshold, logSegmentBytes, newOverrides);
     }
 }

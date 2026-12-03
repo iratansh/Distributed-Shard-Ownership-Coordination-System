@@ -49,7 +49,9 @@ final class NodeRuntime implements AutoCloseable {
         final CoordinationStateMachine stateMachine = new CoordinationStateMachine(log.child("statemachine"));
         final ConsensusServer consensus = ConsensusServer.start(
                 config,
-                ConsensusOptions.DEFAULTS.withSnapshotThreshold(config.snapshotThreshold()),
+                ConsensusOptions.DEFAULTS
+                        .withSnapshotThreshold(config.snapshotThreshold())
+                        .withLogSegmentBytes(config.logSegmentKib() * 1024L),
                 stateMachine,
                 format,
                 log.child("consensus"));

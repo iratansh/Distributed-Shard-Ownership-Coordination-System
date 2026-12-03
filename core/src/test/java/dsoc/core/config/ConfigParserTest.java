@@ -180,6 +180,18 @@ class ConfigParserTest {
     }
 
     @Test
+    void logSegmentSizeDefaultsAndCanBeSet() throws ConfigException {
+        assertEquals(NodeConfig.DEFAULT_LOG_SEGMENT_KIB, ConfigParser.parse(MINIMAL, "<config>").logSegmentKib());
+        assertEquals(256, ConfigParser.parse(minimalWith("log_segment_kib = 256"), "<config>").logSegmentKib());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "63", "1048577", "big"})
+    void rejectsInvalidLogSegmentSize(String value) {
+        expectError(minimalWith("log_segment_kib = " + value), "log_segment_kib must be an integer from 64 to");
+    }
+
+    @Test
     void snapshotThresholdDefaultsAndCanBeSet() throws ConfigException {
         assertEquals(NodeConfig.DEFAULT_SNAPSHOT_THRESHOLD, ConfigParser.parse(MINIMAL, "<config>").snapshotThreshold());
         assertEquals(64, ConfigParser.parse(minimalWith("snapshot_threshold = 64"), "<config>").snapshotThreshold());

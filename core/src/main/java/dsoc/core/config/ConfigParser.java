@@ -63,6 +63,7 @@ public final class ConfigParser {
         private Path dataDir;
         private LogLevel logLevel = LogLevel.INFO;
         private long snapshotThreshold = NodeConfig.DEFAULT_SNAPSHOT_THRESHOLD;
+        private int logSegmentKib = NodeConfig.DEFAULT_LOG_SEGMENT_KIB;
         private final List<ClusterMember> members = new ArrayList<>();
 
         Parse(String source) {
@@ -80,7 +81,7 @@ public final class ConfigParser {
                 throw new ConfigException(errors);
             }
             return new NodeConfig(
-                    nodeId, clusterId, peerListen, clientListen, dataDir, logLevel, members, snapshotThreshold);
+                    nodeId, clusterId, peerListen, clientListen, dataDir, logLevel, members, snapshotThreshold, logSegmentKib);
         }
 
         private void parseLine(String raw) {
@@ -161,8 +162,19 @@ public final class ConfigParser {
                         }
                     }
                 }
+                case "log_segment_kib" -> {
+                    if (firstOccurrence(key)) {
+                        final Optional<Long> kib = Numbers.parseUnsigned(value);
+                        if (kib.isEmpty() || kib.get() < NodeConfig.MIN_LOG_SEGMENT_KIB || kib.get() > NodeConfig.MAX_LOG_SEGMENT_KIB) {
+                            errorAt("log_segment_kib must be an integer from " + NodeConfig.MIN_LOG_SEGMENT_KIB + " to "
+                                    + NodeConfig.MAX_LOG_SEGMENT_KIB + ", got '" + value + "'");
+                        } else {
+                            logSegmentKib = (int) (long) kib.get();
+                        }
+                    }
+                }
                 case "member" ->
-                        parseMember(value)
+                        ClusterMember.parse(value)
                                 .ifPresentOrElse(
                                         members::add,
                                         () -> errorAt("invalid member '" + value
@@ -217,20 +229,6 @@ public final class ConfigParser {
                 return null;
             }
             return endpoint.get();
-        }
-
-        /** Parses {@code <id>@<host>:<port>}. */
-        private static Optional<ClusterMember> parseMember(String text) {
-            final int at = text.indexOf('@');
-            if (at < 0) {
-                return Optional.empty();
-            }
-            final Optional<Long> id = Numbers.parseUnsigned(text.substring(0, at));
-            final Optional<HostPort> address = HostPort.parse(text.substring(at + 1));
-            if (id.isEmpty() || id.get() == 0 || address.isEmpty()) {
-                return Optional.empty();
-            }
-            return Optional.of(new ClusterMember(id.get(), address.get()));
         }
 
         private void errorAt(String message) {

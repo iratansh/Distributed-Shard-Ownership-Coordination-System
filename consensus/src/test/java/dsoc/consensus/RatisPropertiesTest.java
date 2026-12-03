@@ -147,6 +147,23 @@ class RatisPropertiesTest {
     }
 
     @Test
+    void theLogIsPurgedUpToTheSnapshotInSegmentsOfTheConfiguredSize() {
+        final RaftProperties properties = RatisProperties.forNode(
+                config(), ConsensusOptions.DEFAULTS.withSnapshotThreshold(500).withLogSegmentBytes(256 * 1024));
+
+        assertEquals(256 * 1024, RaftServerConfigKeys.Log.segmentSizeMax(properties).getSize());
+        assertEquals(256 * 1024, RaftServerConfigKeys.Log.preallocatedSize(properties).getSize());
+        assertTrue(RaftServerConfigKeys.Log.purgeUptoSnapshotIndex(properties), "lagging followers do not pin the log");
+        assertEquals(500, RaftServerConfigKeys.Log.purgePreservationLogNum(properties));
+        assertEquals(500, RaftServerConfigKeys.Log.purgeGap(properties));
+
+        final RaftProperties defaults = RatisProperties.forNode(config(), ConsensusOptions.DEFAULTS);
+        assertEquals(8L * 1024 * 1024, RaftServerConfigKeys.Log.segmentSizeMax(defaults).getSize());
+        assertEquals(4L * 1024 * 1024, RaftServerConfigKeys.Log.preallocatedSize(defaults).getSize());
+        assertThrows(IllegalArgumentException.class, () -> ConsensusOptions.DEFAULTS.withLogSegmentBytes(1024));
+    }
+
+    @Test
     void overridesAreAppliedButCannotPassTheSafetyCheck() {
         final RaftProperties tuned = RatisProperties.forNode(
                 config(),
