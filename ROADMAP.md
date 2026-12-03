@@ -75,15 +75,17 @@ Since ADR-0005 this layer carries the **client API** (M6); peer-to-peer Raft tra
 
 ## M4: Coordination state machine and durability
 
-- [ ] protobuf-java (Gradle protobuf plugin) for replicated commands and, later, client messages.
-- [ ] Coordination state machine skeleton: command encoding, deterministic `applyTransaction` (D3), typed results. Rejections are returned as results, not failed futures (Ratis logs failed applies at ERROR on every replica).
-- [ ] Thread-safety of state-machine reads (Ratis applies on its updater thread; queries arrive on other threads).
-- [ ] State-machine snapshots: write temp → `force` → atomic rename → `force` the directory; load on startup and on snapshot install.
-- [ ] Note: on macOS, `force` maps to `fsync`, which does not flush the drive's write cache (`F_FULLFSYNC`). Durability claims apply to Linux only.
-- [ ] Deterministic tests: apply is a pure function of the command sequence; snapshot + replay of the remaining log equals full replay (randomized command sequences).
-- [ ] Crash tests: kill the process at random points (including mid-snapshot) and verify recovered state.
+- [x] protobuf-java 4.36.2 (Gradle protobuf plugin) in a new `protocol` module, for replicated commands and, later, client messages. Generated code passes `-Xlint:all -Werror` and Error Prone unchanged.
+- [x] Coordination state machine skeleton ([ADR-0007](docs/decisions/0007-replicated-state-machine.md)): `Command` envelope, deterministic `CoordinationState` (no Ratis, clocks or I/O), typed results. Rejections are returned as results, not failed futures. First command family: linearizable registers (write, compare-and-set, read, state digest), for the M5 linearizability checker.
+- [x] Thread-safety of state-machine reads: read/write lock; applied index updated under the same lock as the state.
+- [x] State-machine snapshots: checksummed file; temp → `force` → atomic rename → `force` directory → durable `.md5` completion marker; loaded on startup and on snapshot install; `snapshot_threshold` config key; newest 2 kept.
+- [x] Ratis lifecycle handling (`PAUSED` during snapshot install). Not in the original plan; without it Ratis's apply thread fails after an install and the member shuts down (found by the install test).
+- [x] Note: on macOS, `force` maps to `fsync`, which does not flush the drive's write cache (`F_FULLFSYNC`). Durability claims apply to Linux only.
+- [x] Deterministic tests: 300 seeded random logs checked against an independent model, for identical replays, and for snapshot + remaining log == full replay.
+- [x] Crash tests: simulated crash after every step of the snapshot write protocol, checked against Ratis's snapshot selection; multi-process SIGKILLs of random nodes during writes with snapshots every 8 entries (kills landed mid-snapshot in 3 of 5 runs).
+- [x] Snapshot install on a lagging follower after the leader purged its log (in-process test).
 
-**Exit criteria:** recovered state always equals replaying the committed log; snapshot/replay equivalence holds across randomized runs.
+**Exit criteria:** recovered state always equals replaying the committed log; snapshot/replay equivalence holds across randomized runs. ✔ (Unit equivalence over 300 seeds; in the random-crash test every replica's digest matches and every acknowledged write is readable; 5 consecutive passing runs. Durability verified on macOS only, where `fsync` is weaker; re-run on Linux in M5.)
 
 ## M5: Failure-testing harness
 
@@ -92,6 +94,8 @@ Since ADR-0005 this layer carries the **client API** (M6); peer-to-peer Raft tra
 - [ ] Process-pause injection (`SIGSTOP`/`SIGCONT`) to stand in for long GC pauses.
 - [ ] Operation-history recording and a linearizability checker for register-style operations (written in-house).
 - [ ] Replaces the deterministic consensus simulator of ADR-0003: Ratis is tested as a black box.
+- [ ] Node exits when its Raft member shuts down unexpectedly (a dead member inside a live process is a zombie), so a supervisor restarts it.
+- [ ] Run the M4 crash tests on Linux, where `fsync` gives real durability.
 
 **Exit criteria:** randomized fault schedules produce only linearizable histories; no acknowledged write is lost.
 

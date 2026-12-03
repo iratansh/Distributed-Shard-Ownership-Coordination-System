@@ -1,18 +1,24 @@
-# Consensus
+# Consensus and the replicated state machine
 
-Status: **partially implemented** (ROADMAP M3). Each `dsoc-node` runs a member of the cluster's Raft group using [Apache Ratis](https://ratis.apache.org) 3.3.1 ([ADR-0005](decisions/0005-consensus-apache-ratis.md)). The replicated state machine is a placeholder counter; the coordination state machine (leases, fencing, ownership) arrives in M4–M7. The project does not implement Raft itself.
+Status: **partially implemented** (ROADMAP M3–M4). Each `dsoc-node` runs a member of the cluster's Raft group using [Apache Ratis](https://ratis.apache.org) 3.3.1 ([ADR-0005](decisions/0005-consensus-apache-ratis.md)). The project does not implement Raft itself.
 
-Code lives in the `consensus` module, package `dsoc.consensus`.
+The replicated state machine holds linearizable **registers** with durable, checksummed snapshots ([ADR-0007](decisions/0007-replicated-state-machine.md)). Leases, fencing and ownership (M7) will be added to it.
+
+Code lives in the `consensus` module (package `dsoc.consensus`). Message schemas live in the `protocol` module.
 
 ## Components
 
 | Component | Class | Role |
 |-----------|-------|------|
 | Group mapping | `ClusterGroup` | Node config → Ratis group ID, peer IDs and peer addresses. |
-| Server properties | `RatisProperties` | Node config → Ratis properties; sets and checks the safety-relevant settings. |
-| Options | `ConsensusOptions` | Election timeouts (not in the config file). |
+| Server properties | `RatisProperties` | Node config → Ratis properties; sets and checks the safety-relevant settings; snapshot triggering and retention. |
+| Options | `ConsensusOptions` | Election timeouts, snapshot threshold, and test-only property overrides. |
 | Server | `ConsensusServer` | Starts and stops this node's Ratis server; enforces explicit storage formatting. |
-| Placeholder state machine | `CounterStateMachine` | `INCREMENT` / `GET`, used until M4. |
+| State | `state.CoordinationState` | The replicated state: a pure, deterministic function of the committed commands. |
+| State machine | `CoordinationStateMachine` | Ratis adapter: applies entries, answers queries, takes, loads and installs snapshots. |
+| Snapshot files | `snapshot.SnapshotFile` | Snapshot file format and its crash-safe write protocol. |
+| Messages | `CoordinationMessages` | Builds command and query messages and decodes replies (for Ratis clients, until M6). |
+| Schemas | `protocol`: `dsoc/statemachine/v1/state_machine.proto` | Commands, results, queries and the snapshot payload. |
 | Logging bridge | `logging.RatisLogging`, `logging.Slf4jProvider` | Routes Ratis's SLF4J output into the node's log sink. |
 
 `dsoc-node` (`node` module, `NodeRuntime`) owns the server and its lifecycle: `STARTING → RUNNING → STOPPING → STOPPED`. The Raft role (follower, candidate, leader) is managed by Ratis; the node logs every leader change it observes.
@@ -23,9 +29,52 @@ Code lives in the `consensus` module, package `dsoc.consensus`.
 - **Peer ID:** the decimal `node_id`.
 - **Peer address:** the node's `member` entry (what other nodes dial). The server binds `peer_listen`. Ratis's gRPC transport serves peer, client and admin traffic on that one port.
 
+## Commands and queries
+
+| Operation | Kind | Result |
+|-----------|------|--------|
+| `RegisterWrite(key, value)` | command (replicated) | `RegisterWritten{revision}` |
+| `RegisterCompareAndSet(key, expected_revision, value)` | command | `RegisterWritten{revision}`, or `Rejection{REVISION_MISMATCH, current_revision}`. `expected_revision = 0` means "must not exist". |
+| `RegisterRead(key)` | query | `RegisterValue{found, value, revision}` |
+| `StateDigest` | query | SHA-256 of the canonical state, register count, last command index |
+
+- **Revisions.** A register's revision is the Raft log index of its last write, so revisions strictly increase across registers, leaders and restarts. Ratis writes its own entries too, so revisions are not consecutive.
+- **Consistency.** Commands are linearizable: each is applied once it is committed, at its log position. Queries sent through Ratis's read-only path are linearizable too, because Ratis performs a ReadIndex round with `raft.server.read.option = LINEARIZABLE`. Stale reads from a chosen replica (`sendStaleRead`) are not linearizable and are used only by tests and diagnostics.
+- **Rejections are results.** Malformed commands, invalid arguments (empty key, key over 256 bytes, value over 64 KiB) and failed compare-and-set preconditions return a `Rejection`, identically on every replica. They still consume their log index.
+- **Duplicates.** A client retry of the same request is deduplicated by Ratis's in-memory retry cache, which a restarted server loses. Exactly-once semantics across restarts and leader changes need client sessions (M6).
+
+## Determinism
+
+`CoordinationState` has no clocks, randomness, I/O, threads or Ratis types. Given the same `(index, command)` sequence, every instance returns the same results and reaches byte-identical state.
+
+Snapshots list registers sorted by key, so equal states encode identically. Time-dependent commands (leases, M7) will carry leader-stamped time inside the command.
+
+## Snapshots
+
+Ratis takes a snapshot every `snapshot_threshold` applied entries (default 10,000; see [configuration](configuration.md)) and when a server stops. The newest 2 are kept. Files live in `<data_dir>/ratis/<group-uuid>/sm/`:
+
+| File | Meaning |
+|------|---------|
+| `snapshot.<term>_<index>` | Snapshot data: magic, version, term, index, protobuf payload, CRC32C. |
+| `snapshot.<term>_<index>.md5` | Completion marker (Ratis's convention); its presence means the snapshot is complete. |
+| `*.tmp` | Leftovers of an interrupted write; deleted at startup. |
+
+**Write protocol:**
+1. Write the data to a `.tmp` file and `fsync` it.
+2. Rename it into place and `fsync` the directory.
+3. Write the `.md5` file the same way: temporary file, `fsync`, rename, `fsync` the directory.
+
+Only then is the snapshot reported to Ratis, which may then purge log entries the snapshot covers. A crash at any step leaves the previous snapshot as the newest complete one. Ratis's own MD5 helper does not `fsync`, so it is not used for writing.
+
+**Startup:** the newest complete snapshot is loaded (and verified: checksum, header, and term/index against the file name), and Ratis replays the log entries after it. A corrupt snapshot stops the node rather than silently starting from older state.
+
+**Lagging followers:** if the leader has purged entries a follower needs, it sends its newest snapshot. Ratis pauses the state machine, replaces its snapshot directory, and calls `reinitialize()`, which loads the snapshot. The state machine must track Ratis's lifecycle (`RUNNING → PAUSED → RUNNING`) for this; otherwise Ratis's apply thread fails a precondition and the member shuts down.
+
+By default the leader keeps log entries that lagging followers still need (`raft.server.log.purge.upto.snapshot.index = false`), so installs happen only after long outages or when purging is forced (tests do this).
+
 ## Storage and `--format`
 
-Ratis stores the Raft log and metadata (term, vote) under `<data_dir>/ratis/<group-uuid>/`.
+Ratis stores the Raft log and metadata (term, vote) under `<data_dir>/ratis/<group-uuid>/`, and snapshots in its `sm/` subdirectory.
 
 Raft is only safe if every member remembers its term, vote and log across restarts. A member that comes back with empty storage (a wiped disk, a wrong mount, a typo in `data_dir`) could vote a second time in a term it already voted in, and help elect a leader that is missing committed entries. Ratis does not detect this. The node therefore makes formatting explicit:
 
@@ -38,11 +87,9 @@ Raft is only safe if every member remembers its term, vote and log across restar
 
 A node that has lost its storage must not be restarted with `--format` into an existing cluster. Replacing it is a membership change (ROADMAP M9).
 
-Without snapshots (M4), a restarting node rebuilds its state machine by replaying its entire log.
-
 ## Safety-relevant settings
 
-Set explicitly in `RatisProperties.forNode` and checked by `RatisProperties.requireSafe` before the server starts; see ADR-0005 for the reasoning.
+Set explicitly in `RatisProperties.forNode` and checked by `RatisProperties.requireSafe` before the server starts, after any overrides; see ADR-0005 for the reasoning.
 
 | Key | Value |
 |-----|-------|
@@ -55,7 +102,14 @@ Set explicitly in `RatisProperties.forNode` and checked by `RatisProperties.requ
 
 ## Threading
 
-Ratis runs its own thread pools (gRPC, log workers, the state-machine updater). The state machine's `applyTransaction` is called one entry at a time, in log order, on the updater thread; queries arrive on other Ratis threads. `CounterStateMachine` keeps its value in an `AtomicLong` for that reason. `NodeRuntime.close()` may run on the shutdown-hook thread and is synchronized.
+Ratis runs its own thread pools (gRPC, log workers, the state-machine updater). It calls `applyTransaction`, `takeSnapshot` and the lifecycle methods on the updater thread, one at a time; queries arrive on other Ratis threads.
+
+`CoordinationStateMachine` guards the state with a read/write lock:
+- Applies and snapshot loads take the write lock.
+- Queries and snapshot captures take the read lock.
+- The applied index is updated under the same lock as the state.
+
+`NodeRuntime.close()` may run on the shutdown-hook thread and is synchronized.
 
 ## Logging
 
@@ -69,20 +123,48 @@ Ratis's bundled copy of Netty calls `sun.misc.Unsafe` memory-access methods, whi
 
 ## Testing
 
-- **Unit** (`consensus/src/test`): group and peer mapping, generated properties, rejection of each unsafe setting, the logging bridge.
-- **In-process cluster** (`consensus/src/integrationTest`): three Ratis servers over loopback gRPC in one JVM: election, replication to every member, leader shutdown and re-election, follower catch-up after restart, whole-cluster restart, deterministic rejection of an unknown command, and the format guard.
-- **Processes** (`node/src/integrationTest`): three `dsoc-node` JVMs: writes commit; SIGKILL of the leader triggers re-election and writes continue; the killed node restarts from its storage and catches up; SIGTERM shuts a node down cleanly (exit status 143); a node refuses to start on empty storage without `--format`.
+**Unit tests** (`consensus/src/test`):
+- `CoordinationState` semantics and validation.
+- 300 seeded random command logs, each checked for:
+  - results matching an independent reference model;
+  - identical results and snapshot bytes across replays;
+  - snapshot (round-tripped through bytes) plus the remaining log equalling the full replay.
+- Snapshot files: round trip, Ratis-compatible MD5, detection of flipped bytes, truncation and misnamed files.
+- A simulated crash after every step of the write protocol, checked against Ratis's own snapshot selection.
+- Ratis properties and the logging bridge.
 
-Both integration suites passed 5 consecutive reruns on macOS (JDK 25). They do not yet inject network faults; that is the M5 harness.
+**In-process cluster** (`consensus/src/integrationTest`, three Ratis servers over loopback gRPC in one JVM):
+- election and identical replicated state;
+- compare-and-set through the log;
+- leader shutdown and re-election;
+- follower catch-up after restart;
+- whole-cluster restart;
+- snapshot plus log replay after a full restart;
+- snapshot installation on a lagging follower after the leader purged its log;
+- rejections as results;
+- the format guard.
+
+**Processes** (`node/src/integrationTest`, `dsoc-node` JVMs):
+- SIGKILL of the leader, then re-election and catch-up.
+- A 15-second random-crash test: random nodes, leaders included, are SIGKILLed and restarted during continuous writes, with a snapshot every 8 entries. Afterwards every replica's digest must be identical and every acknowledged write readable. Across 5 runs, kills landed mid-snapshot in 3 runs and roughly 10 restarts per run loaded a snapshot.
+- SIGTERM shutdown.
+- The format guard.
+
+All suites passed 5 consecutive runs on macOS (JDK 25). Network faults (partitions, delay, loss) are not injected yet; that is M5.
 
 ## Limitations and known gaps
 
-- **Placeholder state machine.** No coordination logic and no snapshots yet (M4).
-- **Rejected commands are logged as errors.** `CounterStateMachine` rejects unknown commands by failing the apply future, which Ratis logs at ERROR on every replica. The M4 state machine should return rejections as ordinary results.
-- **No client API.** `client_listen` is not bound yet (M6). Tests use Ratis's own client.
+- **No client API.** `client_listen` is not bound yet (M6). Tests use Ratis's own client and `CoordinationMessages`.
+- **Exactly-once only within Ratis's retry cache.** Duplicate retries after a server restart can apply twice; client sessions in the state machine (M6) fix this.
+- **No lease, fencing or ownership commands yet** (M7).
+- **Rolling upgrades are unsupported.** A command kind unknown to an older replica is rejected there and accepted on newer ones, so mixed versions would diverge. New kinds need a committed cluster-version gate first (ADR-0007).
+- **A dead Raft member does not stop the process.** If Ratis shuts the member down (for example after an internal error), the JVM keeps running without participating. The node runtime should detect this and exit so a supervisor restarts it.
+- **Snapshot cost.** A snapshot serializes the whole state in memory and pauses applies while the state is captured. Fine for current sizes; not measured.
+- **Durability of installed snapshots** depends on Ratis's follower-side file handling, which does not `fsync` the way our writer does. Not verified.
+- **macOS durability.** `fsync` does not flush the drive's write cache on macOS; durability claims apply to Linux.
 - **No authentication or encryption** on the peer port. Deployment relies on private networking and firewall rules (ADR-0006).
-- **Membership and failure-suspicion information is not exposed** beyond log lines. It will be added when shard rebalancing needs it (M8).
+- **Membership and failure-suspicion information is not exposed** beyond log lines (M8).
 - **Static membership.** The group is formed from the config file; adding or removing members needs M9.
 - **IPv6 member addresses** are formatted as `[addr]:port` but have not been tested with Ratis.
-- **Dependency size.** Ratis and its bundled gRPC/Netty/protobuf add about 20 MB to the node's classpath.
-- **Not yet measured:** commit latency, throughput, failover time.
+- **Dependency size.** Ratis and its bundled gRPC/Netty/protobuf add about 20 MB to the node's classpath; protobuf-java adds about 2 MB.
+- **Not yet measured:** commit latency, throughput, failover time, snapshot time.
