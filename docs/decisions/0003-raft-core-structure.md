@@ -1,7 +1,9 @@
 # ADR-0003: Raft core as a deterministic state machine without I/O
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0005](0005-consensus-apache-ratis.md)
 - **Date:** 2026-11-28
+
+> **Superseded (2026-12-02):** the project uses Apache Ratis instead of a custom Raft implementation (ADR-0005). Ratis owns its threads, timers and I/O, so the pure state-machine structure and deterministic simulator below are no longer planned. The principle survives in a narrower form: our *coordination* state machine is deterministic (no clock reads or randomness in `applyTransaction`) and is unit-tested as a pure function of the log. The text below is kept as the historical record.
 
 ## Context
 

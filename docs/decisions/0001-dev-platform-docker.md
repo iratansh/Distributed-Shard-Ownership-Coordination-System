@@ -4,6 +4,8 @@
 - **Date:** 2026-11-28
 
 > **Amendment (2026-12-01):** After the switch to Java (ADR-0004), builds and tests run natively with `./gradlew` on macOS and Linux, and CI builds natively on an Ubuntu runner. The Docker image is kept, now based on `eclipse-temurin:25-jdk`, for running the build on Linux and for failure injection (`iptables` / `tc netem`, ROADMAP M6), which still needs Linux. The C++-specific reasoning below (epoll, sanitizer toolchains, CMake build volumes) is historical.
+>
+> **Amendment (2026-12-02):** Deployment moved from AWS EC2 to GCP Compute Engine ([ADR-0006](0006-deployment-gcp-compute-engine.md)). Mentions of EC2 below read as "the deployment VMs" (GCE e2 machines are x86-64).
 
 ## Context
 

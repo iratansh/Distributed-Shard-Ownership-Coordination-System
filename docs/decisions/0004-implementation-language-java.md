@@ -3,6 +3,9 @@
 - **Status:** Accepted
 - **Date:** 2026-12-01
 - **Amends:** [ADR-0001](0001-dev-platform-docker.md) (development platform). [ADR-0002](0002-wire-format.md) and [ADR-0003](0003-raft-core-structure.md) are unchanged in substance.
+- **Amended by:** [ADR-0005](0005-consensus-apache-ratis.md), [ADR-0006](0006-deployment-gcp-compute-engine.md)
+
+> **Amendment (2026-12-02):** Consensus now uses Apache Ratis (ADR-0005), which brings its own shaded gRPC/Netty transport for peer traffic. The "no Netty, gRPC" row below now applies to our own networking code, which carries the client protocol. The Raft-specific mitigations below (deterministic Raft simulation, our own WAL with `FileChannel.force`) are replaced by the testing and durability plan in ADR-0005. Deployment moved from AWS EC2 to GCP Compute Engine (ADR-0006); the JVM-footprint concern applies equally to small e2 VMs.
 
 ## Context
 

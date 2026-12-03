@@ -1,7 +1,9 @@
 # ADR-0002: Wire format: custom frame header + Protocol Buffers payload
 
-- **Status:** Accepted
+- **Status:** Accepted; scope narrowed by [ADR-0005](0005-consensus-apache-ratis.md)
 - **Date:** 2026-11-28
+
+> **Amendment (2026-12-02):** Raft traffic between nodes is carried by Apache Ratis over its own gRPC/protobuf transport (ADR-0005). This frame format now applies to the **client protocol** and to any node-to-node messages we add outside Ratis. Mentions of Raft messages (AppendEntries, log entries) below describe the superseded custom-Raft plan; the WAL checksum note is covered by Ratis's segmented log.
 
 ## Context
 
