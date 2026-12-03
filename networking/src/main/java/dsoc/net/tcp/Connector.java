@@ -46,6 +46,8 @@ public final class Connector implements AutoCloseable {
             ConnectedHandler onConnected, Connection.FrameHandler onFrame, DisconnectedHandler onDisconnected) {}
 
     /**
+     * Connector settings.
+     *
      * @param connectTimeout per-address limit on how long a TCP handshake may take
      */
     public record Options(ConnectionOptions connection, Duration connectTimeout, Backoff.Options backoff) {

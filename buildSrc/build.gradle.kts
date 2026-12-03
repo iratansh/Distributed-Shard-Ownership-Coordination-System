@@ -5,3 +5,7 @@ plugins {
 repositories {
     gradlePluginPortal()
 }
+
+dependencies {
+    implementation("net.ltgt.gradle:gradle-errorprone-plugin:5.2.0")
+}

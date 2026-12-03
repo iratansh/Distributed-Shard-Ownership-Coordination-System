@@ -1,11 +1,16 @@
 // Conventions shared by every module: Java 25, strict compiler warnings,
-// JUnit for all test suites. See docs/decisions/0004-implementation-language-java.md.
+// Error Prone static analysis, JUnit for all test suites.
+// See docs/decisions/0004-implementation-language-java.md.
+
+import net.ltgt.gradle.errorprone.errorprone
 
 plugins {
     java
+    id("net.ltgt.errorprone")
 }
 
 val junitVersion = "6.1.3"
+val errorProneVersion = "2.53.0"
 
 java {
     toolchain {
@@ -17,9 +22,15 @@ repositories {
     mavenCentral()
 }
 
+dependencies {
+    errorprone("com.google.errorprone:error_prone_core:$errorProneVersion")
+}
+
 tasks.withType<JavaCompile>().configureEach {
     options.encoding = "UTF-8"
     options.compilerArgs.addAll(listOf("-Xlint:all", "-Werror"))
+    // Error Prone findings are compiler warnings, so -Werror makes them fail the build.
+    options.errorprone.disableWarningsInGeneratedCode = true
 }
 
 testing {
