@@ -13,7 +13,7 @@ Code lives in the `consensus` module (package `dsoc.consensus`). Message schemas
 | Group mapping | `ClusterGroup` | Node config → Ratis group ID, peer IDs and peer addresses. |
 | Server properties | `RatisProperties` | Node config → Ratis properties; sets and checks the safety-relevant settings; snapshot triggering and retention. |
 | Options | `ConsensusOptions` | Election timeouts, snapshot threshold, and test-only property overrides. |
-| Server | `ConsensusServer` | Starts and stops this node's Ratis server; enforces explicit storage formatting. |
+| Server | `ConsensusServer` | Starts and stops this node's Ratis server; enforces explicit storage formatting; detects a member that stops on its own. |
 | State | `state.CoordinationState` | The replicated state: a pure, deterministic function of the committed commands. |
 | State machine | `CoordinationStateMachine` | Ratis adapter: applies entries, answers queries, takes, loads and installs snapshots. |
 | Snapshot files | `snapshot.SnapshotFile` | Snapshot file format and its crash-safe write protocol. |
@@ -22,6 +22,14 @@ Code lives in the `consensus` module (package `dsoc.consensus`). Message schemas
 | Logging bridge | `logging.RatisLogging`, `logging.Slf4jProvider` | Routes Ratis's SLF4J output into the node's log sink. |
 
 `dsoc-node` (`node` module, `NodeRuntime`) owns the server and its lifecycle: `STARTING → RUNNING → STOPPING → STOPPED`. The Raft role (follower, candidate, leader) is managed by Ratis; the node logs every leader change it observes.
+
+## Member failure
+
+Ratis closes this node's group member, but not the server or the JVM, when it hits an error it cannot recover from, for example an exception thrown while applying an entry. Such a process looks alive to a supervisor but no longer takes part in the cluster. Ratis does not notify the state machine in this case.
+
+`ConsensusServer` runs a watchdog thread that checks the member's lifecycle every 500 ms. If the member is closing, closed or failed without `close()` having been called, `stoppedUnexpectedly()` completes. `dsoc-node` then logs the reason, shuts down, and exits with status **70**, so that a supervisor (systemd, Docker's restart policy) restarts it and Ratis recovers the member from storage. A requested shutdown (SIGTERM) still exits with 143.
+
+A failed **snapshot** does not stop the member: Ratis logs `Failed to take snapshot` and tries again after every applied entry. The member keeps working, but its log cannot be purged until a snapshot succeeds, so disk usage grows. Nothing alerts on this yet (metrics, M10).
 
 ## Identities and addresses
 
@@ -109,7 +117,7 @@ Ratis runs its own thread pools (gRPC, log workers, the state-machine updater). 
 - Queries and snapshot captures take the read lock.
 - The applied index is updated under the same lock as the state.
 
-`NodeRuntime.close()` may run on the shutdown-hook thread and is synchronized.
+`NodeRuntime.close()` may run on the shutdown-hook thread and is synchronized. The member watchdog runs on its own daemon thread and only reads the member's lifecycle state.
 
 ## Logging
 
@@ -139,6 +147,7 @@ Ratis's bundled copy of Netty calls `sun.misc.Unsafe` memory-access methods, whi
 - leader shutdown and re-election;
 - follower catch-up after restart;
 - whole-cluster restart;
+- a member that fails while applying an entry is reported, and a requested close is not;
 - snapshot plus log replay after a full restart;
 - snapshot installation on a lagging follower after the leader purged its log;
 - rejections as results;
@@ -150,7 +159,9 @@ Ratis's bundled copy of Netty calls `sun.misc.Unsafe` memory-access methods, whi
 - SIGTERM shutdown.
 - The format guard.
 
-All suites passed 5 consecutive runs on macOS (JDK 25). Network faults (partitions, delay, loss) are not injected yet; that is M5.
+All suites passed 5 consecutive runs on macOS (JDK 25), and on Linux (Ubuntu 24.04 container, Temurin 25; see ROADMAP M5 for the runs). SIGKILL leaves the kernel's page cache intact, so none of these tests exercise `fsync` itself; power-loss testing is not done yet.
+
+**Network faults, pauses and linearizability** are tested by the chaos tests in the `chaos` module: see [failure-testing.md](failure-testing.md).
 
 ## Limitations and known gaps
 
@@ -158,7 +169,8 @@ All suites passed 5 consecutive runs on macOS (JDK 25). Network faults (partitio
 - **Exactly-once only within Ratis's retry cache.** Duplicate retries after a server restart can apply twice; client sessions in the state machine (M6) fix this.
 - **No lease, fencing or ownership commands yet** (M7).
 - **Rolling upgrades are unsupported.** A command kind unknown to an older replica is rejected there and accepted on newer ones, so mixed versions would diverge. New kinds need a committed cluster-version gate first (ADR-0007).
-- **A dead Raft member does not stop the process.** If Ratis shuts the member down (for example after an internal error), the JVM keeps running without participating. The node runtime should detect this and exit so a supervisor restarts it.
+- **Recovery from a dead member needs a supervisor.** The node exits with status 70 when its member stops on its own (see [Member failure](#member-failure)), but nothing restarts it until deployment adds a supervisor (M11).
+- **A failing snapshot is only logged.** The member keeps running but its log is not purged; no alert yet.
 - **Snapshot cost.** A snapshot serializes the whole state in memory and pauses applies while the state is captured. Fine for current sizes; not measured.
 - **Durability of installed snapshots** depends on Ratis's follower-side file handling, which does not `fsync` the way our writer does. Not verified.
 - **macOS durability.** `fsync` does not flush the drive's write cache on macOS; durability claims apply to Linux.

@@ -3,7 +3,7 @@ Manage ownership of resources across a cluster of machines
 
 Implemented in Java 25 ([ADR-0004](docs/decisions/0004-implementation-language-java.md)). Consensus uses [Apache Ratis](https://ratis.apache.org) ([ADR-0005](docs/decisions/0005-consensus-apache-ratis.md)); the deployment target is a three-node cluster on GCP Compute Engine ([ADR-0006](docs/decisions/0006-deployment-gcp-compute-engine.md)).
 
-Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, and a replicated state machine (linearizable registers, crash-safe snapshots) are implemented. The client API, leases, fencing and sharding are planned; see [ROADMAP.md](ROADMAP.md).
+Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, a replicated state machine (linearizable registers, crash-safe snapshots), and a failure-testing harness (fault injection in Docker, a linearizability checker) are implemented. The client API, leases, fencing and sharding are planned; see [ROADMAP.md](ROADMAP.md).
 
 ## Development
 
@@ -12,7 +12,7 @@ Requirements: JDK 25 (Gradle finds it through toolchains). The Gradle wrapper is
 ```sh
 ./gradlew build             # compile, unit tests, integration tests, packaging
 ./gradlew test              # unit tests only
-./gradlew integrationTest   # loopback TCP, in-process Ratis cluster, and multi-process node tests
+./gradlew integrationTest   # loopback TCP, in-process Ratis cluster, multi-process node tests, chaos tests (need Docker)
 ./gradlew installDist       # runnable scripts under */build/install/
 ```
 
@@ -27,11 +27,12 @@ Code compiles with `-Xlint:all -Werror` and Error Prone, and tests run with asse
 | `networking` | NIO event loop, frame codec, TCP connections, reconnecting connector ([docs/networking.md](docs/networking.md)) |
 | `consensus` | Apache Ratis integration and the replicated state machine: safety-checked settings, server, deterministic state, snapshots ([docs/consensus.md](docs/consensus.md)) |
 | `node` | The `dsoc-node` application; multi-process tests |
+| `chaos` | Failure testing: operation histories, a linearizability checker, and fault injection against nodes in Docker ([docs/failure-testing.md](docs/failure-testing.md)) |
 | `tools` | The `dsoc-echo` demo; networking integration tests |
 
 ### Running on Linux
 
-Builds run natively on macOS and Linux. To run the build in a Linux container (and, from milestone M5, for failure injection with `iptables`/`tc`), use the dev image:
+Builds run natively on macOS and Linux. To run the build in a Linux container, use the dev image (the chaos tests also run nodes in it, but are started from the host; see [docs/failure-testing.md](docs/failure-testing.md)):
 
 ```sh
 scripts/dev image           # build the image (done automatically on first use)

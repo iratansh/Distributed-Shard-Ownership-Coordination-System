@@ -89,15 +89,15 @@ Since ADR-0005 this layer carries the **client API** (M6); peer-to-peer Raft tra
 
 ## M5: Failure-testing harness
 
-- [ ] Multi-process integration-test harness (three node processes on a Docker network).
-- [ ] Failure injector v1: kill/restart nodes, partitions and packet delay/loss via `iptables` / `tc netem` (in Docker).
-- [ ] Process-pause injection (`SIGSTOP`/`SIGCONT`) to stand in for long GC pauses.
-- [ ] Operation-history recording and a linearizability checker for register-style operations (written in-house).
-- [ ] Replaces the deterministic consensus simulator of ADR-0003: Ratis is tested as a black box.
-- [ ] Node exits when its Raft member shuts down unexpectedly (a dead member inside a live process is a zombie), so a supervisor restarts it.
-- [ ] Run the M4 crash tests on Linux, where `fsync` gives real durability.
+- [x] Multi-process harness: three `dsoc-node` processes, one per Docker container, on a private Docker network; clients on the host reach every node through published ports ([ADR-0008](docs/decisions/0008-failure-testing.md), [docs/failure-testing.md](docs/failure-testing.md)).
+- [x] Failure injector v1: SIGKILL and restart, partitions (`iptables`), delay, jitter and packet loss (`tc netem`); a seeded random schedule targeting random nodes or the current leader, one fault at a time.
+- [x] Process-pause injection (`SIGSTOP`/`SIGCONT`) standing in for long GC pauses.
+- [x] Operation-history recording and an in-house linearizability checker for registers (Wing–Gong search with Lowe's memoization, per key; unknown outcomes; revisions learned from observations). Validated by model tests, 300 simulated linearizable executions, agreement with brute force on 20,000 small histories, and an end-to-end negative control (a stale read from an isolated node is rejected). The simulation test found a checker bug during development.
+- [x] Replaces the deterministic consensus simulator of ADR-0003: Ratis is tested as a black box.
+- [x] Node exits (status 70) when its Raft member stops on its own, detected by a lifecycle watchdog. Not in the original analysis: a failed snapshot does *not* stop the member (Ratis retries it after every entry), but an exception while applying an entry does.
+- [x] M4 crash tests run on Linux (Ubuntu 24.04 container, Temurin 25): all suites pass. The first Linux run exposed a test bug: with slow JVM starts (6–8 s), the random-crash test killed a second node before the restarted one was up, so no majority was available. The test now waits for a restarted node before the next kill; 3 further runs passed. Note: SIGKILL leaves the page cache intact, so this does not test `fsync`; power-loss testing is still open.
 
-**Exit criteria:** randomized fault schedules produce only linearizable histories; no acknowledged write is lost.
+**Exit criteria:** randomized fault schedules produce only linearizable histories; no acknowledged write is lost. ✔ (5 runs of 90 s: 22,000–34,000 operations each, 16–19 faults per run covering every fault type, 22–35 leader changes; every history linearizable, checked in about 0.1 s; replicas converged. One fault at a time on three nodes; see the coverage gaps in docs/failure-testing.md.)
 
 ## M6: Client API and idempotency
 
@@ -136,6 +136,8 @@ Since ADR-0005 this layer carries the **client API** (M6); peer-to-peer Raft tra
 - [ ] Add/remove nodes through Ratis `setConfiguration` (joint consensus), with an operator command.
 - [ ] Snapshot installation on new or lagging nodes using the M4 snapshot format.
 - [ ] Ratis log purging after snapshots, tuned and tested.
+- [ ] Power-loss durability testing (for example LazyFS, which drops unsynced writes, or VM resets), now that process crashes are covered (M5).
+- [ ] Chaos schedules with overlapping faults, majority loss, client-side partitions and larger clusters (extends the M5 nemesis).
 
 **Exit criteria:** a fourth node joins under load and catches up via snapshot.
 
