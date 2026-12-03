@@ -1,0 +1,196 @@
+package dsoc.consensus;
+
+import dsoc.consensus.snapshot.SnapshotFile;
+import dsoc.consensus.state.CoordinationState;
+import dsoc.core.logging.Logger;
+import dsoc.protocol.statemachine.v1.CommandResult;
+import dsoc.protocol.statemachine.v1.QueryResult;
+import dsoc.protocol.statemachine.v1.StateSnapshot;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import org.apache.ratis.proto.RaftProtos.LogEntryProto;
+import org.apache.ratis.protocol.Message;
+import org.apache.ratis.protocol.RaftGroupId;
+import org.apache.ratis.protocol.RaftGroupMemberId;
+import org.apache.ratis.protocol.RaftPeerId;
+import org.apache.ratis.server.RaftServer;
+import org.apache.ratis.server.protocol.TermIndex;
+import org.apache.ratis.server.raftlog.RaftLog;
+import org.apache.ratis.server.storage.FileInfo;
+import org.apache.ratis.server.storage.RaftStorage;
+import org.apache.ratis.statemachine.TransactionContext;
+import org.apache.ratis.statemachine.impl.BaseStateMachine;
+import org.apache.ratis.statemachine.impl.SimpleStateMachineStorage;
+import org.apache.ratis.statemachine.impl.SingleFileSnapshotInfo;
+import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
+import org.apache.ratis.util.LifeCycle;
+
+/**
+ * Connects the deterministic {@link CoordinationState} to Ratis: applies committed entries, answers
+ * queries, and takes and loads snapshots.
+ *
+ * <p>Threading: Ratis calls {@link #applyTransaction}, {@link #takeSnapshot} and the lifecycle
+ * methods from its state-machine updater thread, and {@link #query} from other threads. All access
+ * to {@code state} goes through {@code lock}: applies and snapshot loads take the write lock,
+ * queries and snapshot captures the read lock. The applied index is updated under the write lock
+ * together with the state, so a snapshot always pairs a state with the index it reflects.
+ *
+ * <p>Results, including rejections, are returned as successful replies; an entry's apply never
+ * fails. (Ratis logs a failed apply as an error on every replica.)
+ *
+ * <p>Lifecycle: Ratis requires a state machine that accepts installed snapshots to track its own
+ * {@link LifeCycle}: {@code RUNNING} after {@link #initialize}, {@code PAUSED} after
+ * {@link #pause} (called before a snapshot from the leader replaces the local files), and
+ * {@code RUNNING} again after {@link #reinitialize}. Without this, Ratis's apply thread fails its
+ * precondition after an install and the member shuts down.
+ */
+public final class CoordinationStateMachine extends BaseStateMachine {
+
+    private final SimpleStateMachineStorage storage = new SimpleStateMachineStorage();
+    private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+    private final Logger log;
+    private final AtomicLong snapshotsInstalled = new AtomicLong();
+    private CoordinationState state = new CoordinationState(); // Guarded by lock.
+
+    public CoordinationStateMachine(Logger log) {
+        this.log = log;
+    }
+
+    @Override
+    public SimpleStateMachineStorage getStateMachineStorage() {
+        return storage;
+    }
+
+    @Override
+    public void initialize(RaftServer server, RaftGroupId groupId, RaftStorage raftStorage) throws IOException {
+        getLifeCycle().startAndTransition(() -> {
+            super.initialize(server, groupId, raftStorage);
+            storage.init(raftStorage);
+            final File snapshotDir = raftStorage.getStorageDir().getStateMachineDir();
+            final int removed = SnapshotFile.deleteTemporaryFiles(snapshotDir.toPath());
+            if (removed > 0) {
+                log.info("removed {} temporary file(s) left by an interrupted snapshot", removed);
+            }
+            load(storage.getLatestSnapshot());
+        });
+    }
+
+    /** Called by Ratis before it installs a snapshot received from the leader. */
+    @Override
+    public void pause() {
+        getLifeCycle().transition(LifeCycle.State.PAUSING);
+        getLifeCycle().transition(LifeCycle.State.PAUSED);
+    }
+
+    /** Called by Ratis after it installed a snapshot received from the leader. */
+    @Override
+    public void reinitialize() throws IOException {
+        load(storage.loadLatestSnapshot());
+        if (getLifeCycleState() == LifeCycle.State.PAUSED) {
+            getLifeCycle().transition(LifeCycle.State.STARTING);
+            getLifeCycle().transition(LifeCycle.State.RUNNING);
+        }
+        snapshotsInstalled.incrementAndGet();
+        log.info("installed snapshot from the leader");
+    }
+
+    @Override
+    public CompletableFuture<Message> applyTransaction(TransactionContext transaction) {
+        final LogEntryProto entry = transaction.getLogEntry();
+        final CommandResult result;
+        lock.writeLock().lock();
+        try {
+            result = state.apply(
+                    entry.getIndex(), entry.getStateMachineLogEntry().getLogData().asReadOnlyByteBuffer());
+            updateLastAppliedTermIndex(entry.getTerm(), entry.getIndex());
+        } finally {
+            lock.writeLock().unlock();
+        }
+        return CompletableFuture.completedFuture(toMessage(result.toByteArray()));
+    }
+
+    @Override
+    public CompletableFuture<Message> query(Message request) {
+        final QueryResult result;
+        lock.readLock().lock();
+        try {
+            result = state.query(request.getContent().asReadOnlyByteBuffer());
+        } finally {
+            lock.readLock().unlock();
+        }
+        return CompletableFuture.completedFuture(toMessage(result.toByteArray()));
+    }
+
+    @Override
+    public long takeSnapshot() throws IOException {
+        final TermIndex last;
+        final StateSnapshot snapshot;
+        lock.readLock().lock();
+        try {
+            last = getLastAppliedTermIndex();
+            snapshot = state.toSnapshot();
+        } finally {
+            lock.readLock().unlock();
+        }
+        if (last == null || last.getIndex() < 0) {
+            return RaftLog.INVALID_LOG_INDEX;
+        }
+        final File file = storage.getSnapshotFile(last.getTerm(), last.getIndex());
+        final SnapshotFile.Written written = SnapshotFile.write(file, last.getTerm(), last.getIndex(), snapshot);
+        storage.updateLatestSnapshot(new SingleFileSnapshotInfo(new FileInfo(written.file(), written.md5()), last));
+        log.info("took snapshot at index {} ({} registers)", last.getIndex(), snapshot.getRegistersCount());
+        return last.getIndex();
+    }
+
+    @Override
+    public void notifyLeaderChanged(RaftGroupMemberId groupMemberId, RaftPeerId newLeaderId) {
+        log.info("leader is now node {}", newLeaderId);
+    }
+
+    /** Log index of the last command this replica applied (0 if none). For tests and diagnostics. */
+    public long lastCommandIndex() {
+        lock.readLock().lock();
+        try {
+            return state.lastCommandIndex();
+        } finally {
+            lock.readLock().unlock();
+        }
+    }
+
+    /** How many snapshots this replica has installed from a leader since it started. */
+    public long snapshotsInstalled() {
+        return snapshotsInstalled.get();
+    }
+
+    private void load(SingleFileSnapshotInfo snapshot) throws IOException {
+        if (snapshot == null) {
+            log.info("no snapshot found; the state is rebuilt from the whole log");
+            return;
+        }
+        final Path file = snapshot.getFile().getPath();
+        final TermIndex termIndex = snapshot.getTermIndex();
+        final StateSnapshot contents = SnapshotFile.read(file, termIndex.getTerm(), termIndex.getIndex());
+        final CoordinationState loaded;
+        try {
+            loaded = CoordinationState.fromSnapshot(contents);
+        } catch (IllegalArgumentException e) {
+            throw new SnapshotFile.CorruptSnapshotException(file, e.getMessage());
+        }
+        lock.writeLock().lock();
+        try {
+            state = loaded;
+            setLastAppliedTermIndex(termIndex);
+        } finally {
+            lock.writeLock().unlock();
+        }
+        log.info("loaded snapshot at index {} ({} registers)", termIndex.getIndex(), loaded.registerCount());
+    }
+
+    private static Message toMessage(byte[] bytes) {
+        return Message.valueOf(UnsafeByteOperations.unsafeWrap(bytes));
+    }
+}

@@ -110,6 +110,11 @@ public final class ConsensusServer implements AutoCloseable {
         return server.getDivision(groupId).getInfo();
     }
 
+    /** First index still in this member's Raft log; entries before it were purged after a snapshot. */
+    public long logStartIndex() throws IOException {
+        return server.getDivision(groupId).getRaftLog().getStartIndex();
+    }
+
     @Override
     public void close() throws IOException {
         log.info("stopping Raft server");

@@ -1,0 +1,69 @@
+package dsoc.consensus;
+
+import com.google.protobuf.ByteString;
+import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.MessageLite;
+import dsoc.protocol.statemachine.v1.Command;
+import dsoc.protocol.statemachine.v1.CommandResult;
+import dsoc.protocol.statemachine.v1.Query;
+import dsoc.protocol.statemachine.v1.QueryResult;
+import dsoc.protocol.statemachine.v1.RegisterCompareAndSet;
+import dsoc.protocol.statemachine.v1.RegisterRead;
+import dsoc.protocol.statemachine.v1.RegisterWrite;
+import dsoc.protocol.statemachine.v1.StateDigestRequest;
+import org.apache.ratis.protocol.Message;
+import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
+
+/**
+ * Builds Ratis messages for state-machine commands and queries, and decodes their replies. Used by
+ * Ratis clients (tests and tools) until the client API (ROADMAP M6) exists.
+ */
+public final class CoordinationMessages {
+
+    private CoordinationMessages() {}
+
+    public static Message write(String key, ByteString value) {
+        return toMessage(Command.newBuilder()
+                .setRegisterWrite(RegisterWrite.newBuilder().setKey(key).setValue(value))
+                .build());
+    }
+
+    public static Message write(String key, String value) {
+        return write(key, ByteString.copyFromUtf8(value));
+    }
+
+    /** Writes only if the register's revision is {@code expectedRevision} (0 = must not exist). */
+    public static Message compareAndSet(String key, long expectedRevision, ByteString value) {
+        return toMessage(Command.newBuilder()
+                .setRegisterCompareAndSet(RegisterCompareAndSet.newBuilder()
+                        .setKey(key)
+                        .setExpectedRevision(expectedRevision)
+                        .setValue(value))
+                .build());
+    }
+
+    public static Message read(String key) {
+        return toMessage(Query.newBuilder().setRegisterRead(RegisterRead.newBuilder().setKey(key)).build());
+    }
+
+    public static Message digest() {
+        return toMessage(Query.newBuilder().setStateDigest(StateDigestRequest.getDefaultInstance()).build());
+    }
+
+    public static CommandResult commandResult(Message reply) throws InvalidProtocolBufferException {
+        return CommandResult.parseFrom(reply.getContent().asReadOnlyByteBuffer());
+    }
+
+    public static QueryResult queryResult(Message reply) throws InvalidProtocolBufferException {
+        return QueryResult.parseFrom(reply.getContent().asReadOnlyByteBuffer());
+    }
+
+    /** Wraps raw bytes, for sending deliberately malformed commands in tests. */
+    public static Message raw(byte[] bytes) {
+        return Message.valueOf(UnsafeByteOperations.unsafeWrap(bytes));
+    }
+
+    private static Message toMessage(MessageLite message) {
+        return raw(message.toByteArray());
+    }
+}

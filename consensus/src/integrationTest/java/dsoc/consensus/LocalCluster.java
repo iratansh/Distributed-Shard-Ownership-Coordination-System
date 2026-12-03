@@ -1,15 +1,17 @@
 package dsoc.consensus;
 
+import dsoc.consensus.logging.RatisLogging;
 import dsoc.core.config.ClusterMember;
 import dsoc.core.config.HostPort;
-import dsoc.consensus.logging.RatisLogging;
 import dsoc.core.config.NodeConfig;
 import dsoc.core.logging.LogLevel;
 import dsoc.core.logging.Logger;
 import dsoc.core.logging.StderrSink;
+import dsoc.protocol.statemachine.v1.StateDigest;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -19,24 +21,31 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
+import java.util.stream.Stream;
 import org.apache.ratis.client.RaftClient;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.retry.RetryPolicies;
 import org.apache.ratis.util.TimeDuration;
 
-/** Three Ratis servers in one JVM, talking gRPC over loopback. */
+/** Ratis servers in one JVM, talking gRPC over loopback. */
 final class LocalCluster implements AutoCloseable {
 
-    static final ConsensusOptions FAST_ELECTIONS =
+    /** Fast elections, so tests do not wait seconds for a leader. */
+    static final ConsensusOptions FAST =
             ConsensusOptions.DEFAULTS.withElectionTimeouts(Duration.ofMillis(300), Duration.ofMillis(600));
 
+    private final ConsensusOptions options;
     private final List<NodeConfig> configs = new ArrayList<>();
     private final Map<Long, ConsensusServer> servers = new HashMap<>();
-    private final Map<Long, CounterStateMachine> stateMachines = new HashMap<>();
+    private final Map<Long, CoordinationStateMachine> stateMachines = new HashMap<>();
     private final List<RaftClient> clients = new ArrayList<>();
 
     LocalCluster(Path dataRoot, int size) throws IOException {
+        this(dataRoot, size, FAST);
+    }
+
+    LocalCluster(Path dataRoot, int size, ConsensusOptions options) throws IOException {
+        this.options = options;
         // Stopping servers makes Ratis log many expected warnings (cancelled streams, closed peers).
         RatisLogging.install(new StderrSink(), LogLevel.ERROR, "test");
         final String clusterId = "it-" + UUID.randomUUID();
@@ -65,6 +74,10 @@ final class LocalCluster implements AutoCloseable {
         return configs.stream().map(NodeConfig::nodeId).toList();
     }
 
+    List<Long> running() {
+        return List.copyOf(servers.keySet());
+    }
+
     void startAll(boolean format) throws IOException {
         for (final long id : nodeIds()) {
             start(id, format);
@@ -72,8 +85,8 @@ final class LocalCluster implements AutoCloseable {
     }
 
     void start(long nodeId, boolean format) throws IOException {
-        final CounterStateMachine stateMachine = new CounterStateMachine(Logger.disabled());
-        servers.put(nodeId, ConsensusServer.start(config(nodeId), FAST_ELECTIONS, stateMachine, format, Logger.disabled()));
+        final CoordinationStateMachine stateMachine = new CoordinationStateMachine(Logger.disabled());
+        servers.put(nodeId, ConsensusServer.start(config(nodeId), options, stateMachine, format, Logger.disabled()));
         stateMachines.put(nodeId, stateMachine);
     }
 
@@ -84,8 +97,45 @@ final class LocalCluster implements AutoCloseable {
         }
     }
 
-    CounterStateMachine stateMachine(long nodeId) {
+    ConsensusServer server(long nodeId) {
+        return servers.get(nodeId);
+    }
+
+    CoordinationStateMachine stateMachine(long nodeId) {
         return stateMachines.get(nodeId);
+    }
+
+    /** This node's state digest, read directly from its state machine. */
+    StateDigest digest(long nodeId) {
+        try {
+            return CoordinationMessages.queryResult(stateMachine(nodeId).query(CoordinationMessages.digest()).join())
+                    .getStateDigest();
+        } catch (IOException e) {
+            throw new AssertionError(e);
+        }
+    }
+
+    /** Waits until every running node has applied {@code lastCommandIndex} and all states are identical. */
+    void awaitConverged(long lastCommandIndex) throws InterruptedException {
+        eventually("all running nodes converge at command index " + lastCommandIndex, () -> {
+            final List<StateDigest> digests = running().stream().map(this::digest).toList();
+            return digests.stream().allMatch(d -> d.getLastCommandIndex() == lastCommandIndex)
+                    && digests.stream().distinct().count() == 1;
+        });
+    }
+
+    /** Snapshot data files (not MD5 or temporary files) in this node's state-machine directory. */
+    List<String> snapshotFiles(long nodeId) throws IOException {
+        final Path smDir = ConsensusServer.groupStorageDir(config(nodeId)).resolve("sm");
+        if (!Files.isDirectory(smDir)) {
+            return List.of();
+        }
+        try (Stream<Path> files = Files.list(smDir)) {
+            return files.map(f -> f.getFileName().toString())
+                    .filter(name -> name.matches("snapshot\\.\\d+_\\d+"))
+                    .sorted()
+                    .toList();
+        }
     }
 
     /** The running node that currently believes it is leader, if exactly one does. */
@@ -123,9 +173,22 @@ final class LocalCluster implements AutoCloseable {
         return client;
     }
 
-    static void eventually(String what, BooleanSupplier condition) throws InterruptedException {
-        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
-        while (!condition.getAsBoolean()) {
+    interface Condition {
+        boolean holds() throws Exception;
+    }
+
+    static void eventually(String what, Condition condition) throws InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (true) {
+            try {
+                if (condition.holds()) {
+                    return;
+                }
+            } catch (InterruptedException e) {
+                throw e;
+            } catch (Exception notYet) {
+                // Treated as "not yet".
+            }
             if (System.nanoTime() > deadline) {
                 throw new AssertionError("timed out waiting for: " + what);
             }
@@ -143,7 +206,7 @@ final class LocalCluster implements AutoCloseable {
                 failure = e;
             }
         }
-        for (final long id : List.copyOf(servers.keySet())) {
+        for (final long id : running()) {
             try {
                 stop(id);
             } catch (IOException e) {
