@@ -36,6 +36,8 @@ final class LocalCluster implements AutoCloseable {
             ConsensusOptions.DEFAULTS.withElectionTimeouts(Duration.ofMillis(300), Duration.ofMillis(600));
 
     private final ConsensusOptions options;
+    private final Path dataRoot;
+    private final String clusterId;
     private final List<NodeConfig> configs = new ArrayList<>();
     private final Map<Long, ConsensusServer> servers = new HashMap<>();
     private final Map<Long, CoordinationStateMachine> stateMachines = new HashMap<>();
@@ -47,9 +49,10 @@ final class LocalCluster implements AutoCloseable {
 
     LocalCluster(Path dataRoot, int size, ConsensusOptions options) throws IOException {
         this.options = options;
+        this.dataRoot = dataRoot;
         // Stopping servers makes Ratis log many expected warnings (cancelled streams, closed peers).
         RatisLogging.install(new StderrSink(), LogLevel.ERROR, "test");
-        final String clusterId = "it-" + UUID.randomUUID();
+        this.clusterId = "it-" + UUID.randomUUID();
         final List<ClusterMember> members = new ArrayList<>();
         final int[] ports = freePorts(size);
         for (int i = 0; i < size; i++) {
@@ -69,6 +72,23 @@ final class LocalCluster implements AutoCloseable {
 
     NodeConfig config(long nodeId) {
         return configs.get((int) nodeId - 1);
+    }
+
+    /**
+     * Creates the configuration of a new node that is not yet a member: it lists every existing
+     * member and itself, as an operator would configure a node joining the cluster. Format and
+     * start it with {@link #start}, then add it with {@link MembershipAdmin}.
+     */
+    NodeConfig newMemberConfig() throws IOException {
+        final long id = configs.size() + 1L;
+        final List<ClusterMember> members = new ArrayList<>(configs.get(configs.size() - 1).members());
+        final ClusterMember member = new ClusterMember(id, new HostPort("127.0.0.1", freePorts(1)[0]));
+        members.add(member);
+        final NodeConfig config = new NodeConfig(
+                id, clusterId, member.peerAddress(), new HostPort("127.0.0.1", 1),
+                dataRoot.resolve("node" + id), LogLevel.INFO, members);
+        configs.add(config);
+        return config;
     }
 
     List<Long> nodeIds() {
