@@ -6,6 +6,7 @@ plugins {
 
 dependencies {
     api(project(":core"))
+    api(project(":protocol"))
     // Ratis types (RaftProperties, StateMachine, RaftServer) appear in this module's API.
     api(libs.ratis.server)
     implementation(libs.ratis.grpc)
