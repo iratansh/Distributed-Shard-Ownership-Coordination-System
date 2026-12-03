@@ -25,6 +25,7 @@ import java.util.stream.Stream;
 import org.apache.ratis.client.RaftClient;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.retry.RetryPolicies;
+import org.apache.ratis.statemachine.StateMachine;
 import org.apache.ratis.util.TimeDuration;
 
 /** Ratis servers in one JVM, talking gRPC over loopback. */
@@ -86,8 +87,13 @@ final class LocalCluster implements AutoCloseable {
 
     void start(long nodeId, boolean format) throws IOException {
         final CoordinationStateMachine stateMachine = new CoordinationStateMachine(Logger.disabled());
-        servers.put(nodeId, ConsensusServer.start(config(nodeId), options, stateMachine, format, Logger.disabled()));
+        start(nodeId, format, stateMachine);
         stateMachines.put(nodeId, stateMachine);
+    }
+
+    /** Starts a node with a custom state machine; {@link #digest} does not work for it. */
+    void start(long nodeId, boolean format, StateMachine stateMachine) throws IOException {
+        servers.put(nodeId, ConsensusServer.start(config(nodeId), options, stateMachine, format, Logger.disabled()));
     }
 
     void stop(long nodeId) throws IOException {

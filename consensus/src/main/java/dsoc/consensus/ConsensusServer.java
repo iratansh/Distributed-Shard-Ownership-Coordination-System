@@ -5,6 +5,10 @@ import dsoc.core.logging.Logger;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.apache.ratis.conf.RaftProperties;
 import org.apache.ratis.protocol.RaftGroup;
 import org.apache.ratis.protocol.RaftGroupId;
@@ -13,6 +17,7 @@ import org.apache.ratis.server.DivisionInfo;
 import org.apache.ratis.server.RaftServer;
 import org.apache.ratis.server.storage.RaftStorage;
 import org.apache.ratis.statemachine.StateMachine;
+import org.apache.ratis.util.LifeCycle;
 
 /**
  * This node's member of the cluster's Raft group, run by Apache Ratis (ADR-0005).
@@ -25,18 +30,40 @@ import org.apache.ratis.statemachine.StateMachine;
  * joining a brand-new cluster. Replacing a member that lost its disk needs a membership change
  * (ROADMAP M9).
  *
- * <p>Thread-safe: the methods delegate to Ratis, which synchronizes internally.
+ * <p><b>Unexpected member shutdown.</b> Ratis closes this node's group member, but not the
+ * server or the process, when it hits an error it cannot recover from: for example when the state
+ * machine fails to apply an entry or to write a snapshot. A process whose member has stopped still
+ * looks alive to a supervisor but takes no part in the cluster. Ratis does not notify the state
+ * machine in that case, so a watchdog thread checks the member's lifecycle every {@link
+ * #WATCHDOG_PERIOD_MS} ms and completes {@link #stoppedUnexpectedly()}; the node then exits so it
+ * can be restarted (ROADMAP M5).
+ *
+ * <p>Thread-safe: the methods delegate to Ratis, which synchronizes internally. The watchdog thread
+ * only reads the member's lifecycle state and completes a future.
  */
 public final class ConsensusServer implements AutoCloseable {
+
+    static final long WATCHDOG_PERIOD_MS = 500;
 
     private final RaftServer server;
     private final RaftGroupId groupId;
     private final Logger log;
+    private final CompletableFuture<String> stoppedUnexpectedly = new CompletableFuture<>();
+    private final ScheduledExecutorService watchdog;
+    private volatile boolean closing;
 
     private ConsensusServer(RaftServer server, RaftGroupId groupId, Logger log) {
         this.server = server;
         this.groupId = groupId;
         this.log = log;
+        this.watchdog = Executors.newSingleThreadScheduledExecutor(runnable -> {
+            final Thread thread = new Thread(runnable, "dsoc-member-watchdog");
+            thread.setDaemon(true);
+            return thread;
+        });
+        // checkMember catches its own exceptions, so the periodic task is never cancelled by one.
+        var _ = watchdog.scheduleWithFixedDelay(
+                this::checkMember, WATCHDOG_PERIOD_MS, WATCHDOG_PERIOD_MS, TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -115,8 +142,38 @@ public final class ConsensusServer implements AutoCloseable {
         return server.getDivision(groupId).getRaftLog().getStartIndex();
     }
 
+    /**
+     * Completes, with a reason, if this node's Raft member stops without {@link #close} being
+     * called. Never completes otherwise.
+     */
+    public CompletableFuture<String> stoppedUnexpectedly() {
+        return stoppedUnexpectedly;
+    }
+
+    private void checkMember() {
+        if (closing || stoppedUnexpectedly.isDone()) {
+            return;
+        }
+        String reason = null;
+        try {
+            final LifeCycle.State state = server.getDivision(groupId).getInfo().getLifeCycleState();
+            if (state.isClosingOrClosed() || state == LifeCycle.State.EXCEPTION) {
+                reason = "Raft member is " + state;
+            }
+        } catch (IOException | RuntimeException e) {
+            reason = "Raft member is unavailable: " + e.getMessage();
+        }
+        if (reason != null && !closing) {
+            log.error("{}; it stopped without a shutdown request", reason);
+            stoppedUnexpectedly.complete(reason);
+            watchdog.shutdown();
+        }
+    }
+
     @Override
     public void close() throws IOException {
+        closing = true;
+        watchdog.shutdownNow();
         log.info("stopping Raft server");
         server.close();
     }

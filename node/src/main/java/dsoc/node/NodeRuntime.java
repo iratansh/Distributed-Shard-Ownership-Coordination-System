@@ -6,6 +6,7 @@ import dsoc.consensus.CoordinationStateMachine;
 import dsoc.core.config.NodeConfig;
 import dsoc.core.logging.Logger;
 import java.io.IOException;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * A running node: owns the node's components and their start/stop order.
@@ -56,6 +57,14 @@ final class NodeRuntime implements AutoCloseable {
 
     synchronized State state() {
         return state;
+    }
+
+    /**
+     * Completes, with a reason, if this node's Raft member stops without the node being shut down
+     * (see {@link ConsensusServer#stoppedUnexpectedly()}). The node should then exit.
+     */
+    CompletableFuture<String> failed() {
+        return consensus.stoppedUnexpectedly();
     }
 
     /** Stops every component. Idempotent. */

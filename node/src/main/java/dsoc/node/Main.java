@@ -12,6 +12,7 @@ import dsoc.core.logging.StderrSink;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Entry point for a cluster node: {@code dsoc-node --config <path> [--format]}. */
 public final class Main {
@@ -26,8 +27,13 @@ public final class Main {
                                of a node joining a brand-new cluster (see docs/consensus.md).
               -h, --help       Show this help
 
-            Runs until SIGTERM or SIGINT, then shuts down cleanly.
+            Runs until SIGTERM or SIGINT, then shuts down cleanly. Exits with status 70 if
+            this node's Raft member stops on its own (for example after a disk error), so
+            that a supervisor can restart it.
             """;
+
+    /** Exit status when the Raft member stopped without a shutdown request (EX_SOFTWARE). */
+    static final int EXIT_MEMBER_FAILED = 70;
 
     private Main() {}
 
@@ -94,10 +100,24 @@ public final class Main {
             runtime.close();
             stopped.countDown();
         }, "dsoc-shutdown"));
+
+        // A node whose Raft member has stopped is a zombie: alive, but no longer in the cluster.
+        // Exit instead, so that a supervisor restarts it and Ratis recovers it from storage.
+        final AtomicReference<String> failure = new AtomicReference<>();
+        // The callback cannot throw, so there is no failure to observe on the returned future.
+        var _ = runtime.failed().thenAccept(reason -> {
+            failure.set(reason);
+            stopped.countDown();
+        });
         try {
             stopped.await();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        }
+        if (failure.get() != null) {
+            log.error("exiting: {}", failure.get());
+            runtime.close();
+            return EXIT_MEMBER_FAILED;
         }
         return 0;
     }

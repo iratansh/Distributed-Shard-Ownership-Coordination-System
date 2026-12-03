@@ -17,9 +17,15 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.apache.ratis.client.RaftClient;
+import org.apache.ratis.proto.RaftProtos.LogEntryProto;
+import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.server.RaftServerConfigKeys;
+import org.apache.ratis.statemachine.TransactionContext;
+import org.apache.ratis.statemachine.impl.BaseStateMachine;
 import org.apache.ratis.util.SizeInBytes;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -259,6 +265,57 @@ class ConsensusServerIntegrationTest {
                             new CoordinationStateMachine(Logger.disabled()), true, Logger.disabled()));
             assertTrue(existing.getMessage().contains("refusing to format"), existing.getMessage());
             assertEquals(List.of(), cluster.running());
+        }
+    }
+
+    /**
+     * Ratis closes a member, but not the server or the process, when applying an entry throws. The
+     * watchdog must report that; a requested close must not be reported.
+     */
+    @Test
+    void reportsAMemberThatStopsWithoutAShutdownRequest() throws Exception {
+        try (LocalCluster cluster = new LocalCluster(dataRoot, 3)) {
+            final long victim = 2;
+            for (final long id : cluster.nodeIds()) {
+                cluster.start(id, true, new PoisonableStateMachine(id == victim));
+            }
+            final RaftClient client = cluster.client();
+            assertTrue(client.io().send(Message.valueOf("hello")).isSuccess());
+            assertTrue(client.io().send(Message.valueOf(PoisonableStateMachine.POISON)).isSuccess());
+
+            final String reason = cluster.server(victim).stoppedUnexpectedly().get(20, TimeUnit.SECONDS);
+            assertTrue(reason.startsWith("Raft member is"), reason);
+            assertFalse(cluster.server(victim).info().isAlive());
+            assertTrue(client.io().send(Message.valueOf("after")).isSuccess()); // Two nodes are a majority.
+
+            final ConsensusServer survivor = cluster.server(1);
+            cluster.stop(victim);
+            cluster.stop(3);
+            cluster.stop(1);
+            Thread.sleep(3 * ConsensusServer.WATCHDOG_PERIOD_MS);
+            assertFalse(survivor.stoppedUnexpectedly().isDone(), "a requested close is not a failure");
+        }
+    }
+
+    /** Applies every entry as a no-op, except that one replica throws on {@link #POISON}. */
+    private static final class PoisonableStateMachine extends BaseStateMachine {
+
+        static final String POISON = "poison";
+
+        private final boolean failOnPoison;
+
+        PoisonableStateMachine(boolean failOnPoison) {
+            this.failOnPoison = failOnPoison;
+        }
+
+        @Override
+        public CompletableFuture<Message> applyTransaction(TransactionContext trx) {
+            final LogEntryProto entry = trx.getLogEntry();
+            if (failOnPoison && entry.getStateMachineLogEntry().getLogData().toStringUtf8().equals(POISON)) {
+                throw new IllegalStateException("poisoned entry " + entry.getIndex());
+            }
+            updateLastAppliedTermIndex(entry.getTerm(), entry.getIndex());
+            return CompletableFuture.completedFuture(Message.EMPTY);
         }
     }
 }
