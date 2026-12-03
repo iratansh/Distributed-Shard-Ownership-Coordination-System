@@ -6,15 +6,20 @@ import dsoc.net.protocol.Frame;
 import dsoc.net.protocol.FrameDecoder;
 import dsoc.net.protocol.FrameFormat;
 import dsoc.net.protocol.FrameFormatException;
+import dsoc.protocol.client.v1.AcquireLeaseRequest;
 import dsoc.protocol.client.v1.CloseSessionRequest;
 import dsoc.protocol.client.v1.CompareAndSetRequest;
 import dsoc.protocol.client.v1.Error;
+import dsoc.protocol.client.v1.GetOwnerRequest;
 import dsoc.protocol.client.v1.Hello;
 import dsoc.protocol.client.v1.HelloReply;
 import dsoc.protocol.client.v1.KeepAliveRequest;
+import dsoc.protocol.client.v1.LeaseInfo;
 import dsoc.protocol.client.v1.MessageType;
 import dsoc.protocol.client.v1.OpenSessionRequest;
 import dsoc.protocol.client.v1.ReadRequest;
+import dsoc.protocol.client.v1.ReleaseLeaseRequest;
+import dsoc.protocol.client.v1.RenewLeaseRequest;
 import dsoc.protocol.client.v1.Request;
 import dsoc.protocol.client.v1.Response;
 import dsoc.protocol.client.v1.WriteRequest;
@@ -29,6 +34,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.TreeMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -46,6 +52,11 @@ import java.util.concurrent.TimeUnit;
  * {@link DsocException#mayHaveBeenApplied()} may have taken effect once, or not at all.
  *
  * <p><b>Reads</b> are linearizable (Ratis ReadIndex) and simply retried.
+ *
+ * <p><b>Leases</b> (ADR-0010) are commands like any other: an acquire retried after it succeeded
+ * returns the same grant. A {@link LeaseGrant} is valid until the send time of the request plus
+ * the validity the cluster reported; when a request is retried, the first attempt's send time is
+ * used, which is the safe choice.
  *
  * <p><b>Sessions</b> are kept alive by a background thread while idle. If a session expires (for
  * example after a long partition), the next command fails with {@code UNKNOWN_SESSION} and the
@@ -158,6 +169,75 @@ public final class DsocClient implements AutoCloseable {
             throw unexpected(response);
         }
         return new Versioned(response.getRead().getFound(), response.getRead().getValue(), response.getRead().getRevision());
+    }
+
+    /**
+     * Takes a lease on {@code resource} if it is free.
+     *
+     * @return the grant, or empty if someone else holds the lease
+     */
+    public synchronized Optional<LeaseGrant> acquireLease(String resource, String owner, Duration duration)
+            throws DsocException {
+        final long sent = System.nanoTime();
+        final Response response = command(Request.newBuilder().setAcquireLease(AcquireLeaseRequest.newBuilder()
+                .setResource(resource)
+                .setOwner(owner)
+                .setDurationMs(duration.toMillis())));
+        if (!response.hasAcquireLease()) {
+            throw unexpected(response);
+        }
+        return response.getAcquireLease().getGranted()
+                ? Optional.of(grant(response.getAcquireLease().getLease(), sent))
+                : Optional.empty();
+    }
+
+    /**
+     * Extends a lease.
+     *
+     * @return the renewed grant (same token, new validity), or empty if the lease was lost
+     */
+    public synchronized Optional<LeaseGrant> renewLease(LeaseGrant lease) throws DsocException {
+        final long sent = System.nanoTime();
+        final Response response = command(Request.newBuilder().setRenewLease(
+                RenewLeaseRequest.newBuilder().setResource(lease.resource()).setToken(lease.token())));
+        if (!response.hasRenewLease()) {
+            throw unexpected(response);
+        }
+        return response.getRenewLease().getRenewed()
+                ? Optional.of(grant(response.getRenewLease().getLease(), sent))
+                : Optional.empty();
+    }
+
+    /** Gives up a lease; returns false if it was no longer held. */
+    public synchronized boolean releaseLease(LeaseGrant lease) throws DsocException {
+        final Response response = command(Request.newBuilder().setReleaseLease(
+                ReleaseLeaseRequest.newBuilder().setResource(lease.resource()).setToken(lease.token())));
+        if (!response.hasReleaseLease()) {
+            throw unexpected(response);
+        }
+        return response.getReleaseLease().getReleased();
+    }
+
+    /** The lease holder on {@code resource} (linearizable), or empty if it is free. */
+    public synchronized Optional<LeaseOwner> getOwner(String resource) throws DsocException {
+        ensureOpen();
+        final Response response = call(Request.newBuilder().setGetOwner(GetOwnerRequest.newBuilder().setResource(resource)), false);
+        if (response.hasError()) {
+            throw new DsocException(response.getError().getCode(), response.getError().getMessage(), false);
+        }
+        if (!response.hasOwner()) {
+            throw unexpected(response);
+        }
+        return response.getOwner().getHeld() ? Optional.of(owner(response.getOwner().getLease())) : Optional.empty();
+    }
+
+    static LeaseOwner owner(LeaseInfo lease) {
+        return new LeaseOwner(lease.getResource(), lease.getOwner(), lease.getToken(), lease.getDurationMs());
+    }
+
+    private static LeaseGrant grant(LeaseInfo lease, long sentNanos) {
+        return new LeaseGrant(lease.getResource(), lease.getOwner(), lease.getToken(), lease.getDurationMs(),
+                sentNanos + TimeUnit.MILLISECONDS.toNanos(lease.getValidForMs()));
     }
 
     /** The current session's ID, or 0 if none is open. */
