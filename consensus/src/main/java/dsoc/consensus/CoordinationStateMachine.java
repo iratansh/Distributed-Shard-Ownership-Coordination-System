@@ -3,6 +3,7 @@ package dsoc.consensus;
 import dsoc.consensus.snapshot.SnapshotFile;
 import dsoc.consensus.state.CoordinationState;
 import dsoc.core.logging.Logger;
+import dsoc.observability.Metrics;
 import dsoc.protocol.statemachine.v1.Command;
 import dsoc.protocol.statemachine.v1.CommandResult;
 import dsoc.protocol.statemachine.v1.ExpireHandoff;
@@ -99,8 +100,22 @@ public final class CoordinationStateMachine extends BaseStateMachine {
     private volatile RaftServer server;
     private volatile LeaseListener leaseListener = (resource, lease, index) -> {};
 
+    private final Metrics.Histogram applySeconds;
+    private final Metrics.Histogram snapshotSeconds;
+
     public CoordinationStateMachine(Logger log) {
+        this(log, Metrics.NOOP);
+    }
+
+    /** @param metrics records apply and snapshot times (ROADMAP M10) */
+    public CoordinationStateMachine(Logger log, Metrics metrics) {
         this.log = log;
+        this.applySeconds = metrics.histogram("dsoc_statemachine_apply_seconds",
+                "Time to apply one committed entry to the state, including the lock");
+        this.snapshotSeconds = metrics.histogram("dsoc_statemachine_snapshot_seconds",
+                "Time to capture and durably write a snapshot");
+        metrics.gauge("dsoc_statemachine_applied_index", "Last applied command index", Map.of(),
+                () -> (double) lastCommandIndex());
         this.leaseKeeper = new LeaseKeeper(this::submitInternal, log.child("leases"));
     }
 
@@ -151,6 +166,7 @@ public final class CoordinationStateMachine extends BaseStateMachine {
         final Optional<Lease> lease;
         final String shardMapName;
         final Optional<ShardMapState> shardMap;
+        final long started = System.nanoTime();
         lock.writeLock().lock();
         try {
             result = state.apply(
@@ -168,6 +184,7 @@ public final class CoordinationStateMachine extends BaseStateMachine {
         } finally {
             lock.writeLock().unlock();
         }
+        applySeconds.observeNanos(System.nanoTime() - started);
         if (leaseResource != null) {
             leaseKeeper.changed(leaseGroup(leaseResource), lease.map(CoordinationStateMachine::timed).stream().toList());
             leaseListener.leaseChanged(leaseResource, lease, entry.getIndex());
@@ -192,6 +209,7 @@ public final class CoordinationStateMachine extends BaseStateMachine {
 
     @Override
     public long takeSnapshot() throws IOException {
+        final long started = System.nanoTime();
         final TermIndex last;
         final StateSnapshot snapshot;
         lock.readLock().lock();
@@ -207,6 +225,7 @@ public final class CoordinationStateMachine extends BaseStateMachine {
         final File file = storage.getSnapshotFile(last.getTerm(), last.getIndex());
         final SnapshotFile.Written written = SnapshotFile.write(file, last.getTerm(), last.getIndex(), snapshot);
         storage.updateLatestSnapshot(new SingleFileSnapshotInfo(new FileInfo(written.file(), written.md5()), last));
+        snapshotSeconds.observeNanos(System.nanoTime() - started);
         log.info("took snapshot at index {} ({} registers)", last.getIndex(), snapshot.getRegistersCount());
         return last.getIndex();
     }
