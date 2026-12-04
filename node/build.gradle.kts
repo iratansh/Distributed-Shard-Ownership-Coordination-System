@@ -8,6 +8,7 @@ dependencies {
     implementation(project(":core"))
     implementation(project(":consensus"))
     implementation(project(":networking"))
+    implementation(project(":observability"))
 
     "integrationTestImplementation"(project(":core"))
     "integrationTestImplementation"(project(":consensus"))

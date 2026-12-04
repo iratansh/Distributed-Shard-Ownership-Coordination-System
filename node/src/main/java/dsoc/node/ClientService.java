@@ -14,6 +14,7 @@ import dsoc.net.connection.SendResult;
 import dsoc.net.io.EventLoop;
 import dsoc.net.protocol.Frame;
 import dsoc.net.tcp.TcpListener;
+import dsoc.observability.Metrics;
 import dsoc.protocol.client.v1.AckResult;
 import dsoc.protocol.client.v1.AcquireLeaseResult;
 import dsoc.protocol.client.v1.ClusterStatusResult;
@@ -71,12 +72,15 @@ import java.net.InetSocketAddress;
 import java.nio.channels.SocketChannel;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.ratis.protocol.Message;
 import org.apache.ratis.protocol.RaftClientReply;
 import org.apache.ratis.protocol.RaftPeer;
@@ -98,6 +102,11 @@ import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
  * are served from this node's applied state: the state machine reports every lease change, which
  * is pushed to the connection's watches; every {@link #WATCH_REFRESH} the current state is sent
  * again, which also tells clients the node is alive.
+ *
+ * <p><b>Metrics</b> (ROADMAP M10): {@code dsoc_client_request_seconds{op}} from receiving a request
+ * to sending its response, {@code dsoc_raft_request_seconds{kind}} for the part spent waiting for
+ * Ratis (commit or read index plus apply), and {@code dsoc_client_requests_total{op,result}}. The
+ * difference between the first two is this node's own overhead (decoding, the event loop).
  *
  * <p><b>Threading.</b> One event-loop thread owns the listener and every connection. Ratis
  * completes requests on its own threads; completions are posted back to the loop, which sends the
@@ -129,6 +138,13 @@ final class ClientService implements AutoCloseable {
     private final IdentityHashMap<Connection, ClientConnection> connections = new IdentityHashMap<>(); // Loop thread.
     private final HashMap<String, List<Watch>> watches = new HashMap<>(); // Loop thread.
     private final Thread thread;
+    private final Metrics metrics;
+    private final EnumMap<Request.OpCase, Metrics.Histogram> requestSeconds = new EnumMap<>(Request.OpCase.class);
+    private final Metrics.Histogram raftCommandSeconds;
+    private final Metrics.Histogram raftReadSeconds;
+    private final AtomicInteger connectionCount = new AtomicInteger();
+    private final EnumMap<Request.OpCase, HashMap<String, Metrics.Counter>> resultCounters =
+            new EnumMap<>(Request.OpCase.class); // Loop thread.
 
     /** Per-connection state. Loop thread only. */
     private static final class ClientConnection {
@@ -142,7 +158,22 @@ final class ClientService implements AutoCloseable {
     private record Watch(Connection connection, long requestId, String resource) {}
 
     private ClientService(
-            NodeConfig config, ConsensusServer consensus, CoordinationStateMachine stateMachine, Logger log, EventLoop loop) {
+            NodeConfig config,
+            ConsensusServer consensus,
+            CoordinationStateMachine stateMachine,
+            Metrics metrics,
+            Logger log,
+            EventLoop loop) {
+        this.metrics = metrics;
+        for (final Request.OpCase op : Request.OpCase.values()) {
+            requestSeconds.put(op, metrics.histogram("dsoc_client_request_seconds",
+                    "Client request latency on the node, from receipt to response", Map.of("op", opName(op))));
+        }
+        this.raftCommandSeconds = metrics.histogram("dsoc_raft_request_seconds",
+                "Time waiting for Ratis: commit and apply (command) or read index (read)", Map.of("kind", "command"));
+        this.raftReadSeconds = metrics.histogram("dsoc_raft_request_seconds",
+                "Time waiting for Ratis: commit and apply (command) or read index (read)", Map.of("kind", "read"));
+        metrics.gauge("dsoc_client_connections", "Open client connections", Map.of(), connectionCount::get);
         this.config = config;
         this.consensus = consensus;
         this.stateMachine = stateMachine;
@@ -152,12 +183,19 @@ final class ClientService implements AutoCloseable {
         this.thread = Thread.ofPlatform().name("dsoc-client-loop").unstarted(loop::run);
     }
 
-    /** Binds {@code client_listen} and starts serving. */
+    /** Binds {@code client_listen} and starts serving, without metrics. */
     static ClientService start(
             NodeConfig config, ConsensusServer consensus, CoordinationStateMachine stateMachine, Logger log)
             throws IOException {
+        return start(config, consensus, stateMachine, Metrics.NOOP, log);
+    }
+
+    /** Binds {@code client_listen} and starts serving. */
+    static ClientService start(
+            NodeConfig config, ConsensusServer consensus, CoordinationStateMachine stateMachine, Metrics metrics, Logger log)
+            throws IOException {
         final EventLoop loop = new EventLoop(log.child("loop"));
-        final ClientService service = new ClientService(config, consensus, stateMachine, log, loop);
+        final ClientService service = new ClientService(config, consensus, stateMachine, metrics, log, loop);
         try {
             // The loop is not running yet, so this thread may use loop-owned objects.
             final InetSocketAddress address =
@@ -204,6 +242,7 @@ final class ClientService implements AutoCloseable {
                 loop, channel, OPTIONS, new Connection.Callbacks(this::onFrame, this::onClose), log);
         if (connection.isOpen()) {
             connections.put(connection, new ClientConnection());
+            connectionCount.incrementAndGet();
         }
     }
 
@@ -212,6 +251,7 @@ final class ClientService implements AutoCloseable {
         if (state == null) {
             return;
         }
+        connectionCount.decrementAndGet();
         for (final Watch watch : state.watches) {
             final List<Watch> onResource = watches.get(watch.resource());
             if (onResource != null) {
@@ -278,15 +318,16 @@ final class ClientService implements AutoCloseable {
             watch(connection, state, request);
             return;
         }
+        final long received = System.nanoTime();
         if (state.inFlight >= MAX_IN_FLIGHT) {
-            respond(connection, request, failure(Error.Code.RESOURCE_EXHAUSTED, "too many requests in flight"));
+            respondTimed(connection, request, failure(Error.Code.RESOURCE_EXHAUSTED, "too many requests in flight"), received);
             return;
         }
         final CompletableFuture<Response.Builder> response;
         try {
             response = dispatch(request);
         } catch (IllegalArgumentException e) {
-            respond(connection, request, failure(Error.Code.INVALID_ARGUMENT, e.getMessage()));
+            respondTimed(connection, request, failure(Error.Code.INVALID_ARGUMENT, e.getMessage()), received);
             return;
         }
         state.inFlight++;
@@ -298,10 +339,34 @@ final class ClientService implements AutoCloseable {
             loop.post(() -> {
                 state.inFlight--;
                 if (connection.isOpen()) {
-                    respond(connection, request, answer);
+                    respondTimed(connection, request, answer, received);
                 }
             });
         });
+    }
+
+    /** Responds, and records the request's latency and result. */
+    private void respondTimed(Connection connection, Request request, Response.Builder response, long receivedNanos) {
+        respond(connection, request, response);
+        final Request.OpCase op = request.getOpCase();
+        requestSeconds.get(op).observeNanos(System.nanoTime() - receivedNanos);
+        final String result = response.hasError() ? response.getError().getCode().name().toLowerCase(java.util.Locale.ROOT) : "ok";
+        // Cached per (op, result) on the loop thread: no registry lookup per request.
+        resultCounters.computeIfAbsent(op, o -> new HashMap<>())
+                .computeIfAbsent(result, r -> metrics.counter("dsoc_client_requests_total",
+                        "Client requests by operation and result", Map.of("op", opName(op), "result", r)))
+                .inc();
+    }
+
+    private static String opName(Request.OpCase op) {
+        return op.name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    /** Submits to Ratis and records how long Ratis took. */
+    private CompletableFuture<RaftClientReply> submit(Message message, boolean readOnly) {
+        final long started = System.nanoTime();
+        final Metrics.Histogram histogram = readOnly ? raftReadSeconds : raftCommandSeconds;
+        return consensus.submit(message, readOnly).whenComplete((reply, failure) -> histogram.observeNanos(System.nanoTime() - started));
     }
 
     // --------------------------------------------------------------- watches (loop thread)
@@ -388,8 +453,7 @@ final class ClientService implements AutoCloseable {
     private CompletableFuture<Response.Builder> dispatch(Request request) {
         final long now = System.currentTimeMillis();
         return switch (request.getOpCase()) {
-            case READ -> consensus
-                    .submit(message(Query.newBuilder()
+            case READ -> submit(message(Query.newBuilder()
                             .setRegisterRead(RegisterRead.newBuilder().setKey(request.getRead().getKey()))
                             .build()), true)
                     .thenApply(ClientService::readResponse);
@@ -421,8 +485,7 @@ final class ClientService implements AutoCloseable {
             case RELEASE_LEASE -> command(inSession(request, now).setReleaseLease(ReleaseLease.newBuilder()
                     .setResource(request.getReleaseLease().getResource())
                     .setToken(request.getReleaseLease().getToken())));
-            case GET_OWNER -> consensus
-                    .submit(message(Query.newBuilder()
+            case GET_OWNER -> submit(message(Query.newBuilder()
                             .setGetOwner(GetOwner.newBuilder().setResource(request.getGetOwner().getResource()))
                             .build()), true)
                     .thenApply(ClientService::readResponse);
@@ -446,8 +509,7 @@ final class ClientService implements AutoCloseable {
                     .setMap(request.getAcknowledgeHandoff().getMap())
                     .setShard(request.getAcknowledgeHandoff().getShard())
                     .setToken(request.getAcknowledgeHandoff().getToken())));
-            case GET_SHARD_MAP -> consensus
-                    .submit(message(Query.newBuilder()
+            case GET_SHARD_MAP -> submit(message(Query.newBuilder()
                             .setGetShardMap(GetShardMap.newBuilder().setMap(request.getGetShardMap().getMap()))
                             .build()), true)
                     .thenApply(ClientService::readResponse);
@@ -468,7 +530,7 @@ final class ClientService implements AutoCloseable {
 
     private CompletableFuture<Response.Builder> command(Command.Builder command) {
         final Command.KindCase kind = command.getKindCase();
-        return consensus.submit(message(command.build()), false).thenApply(reply -> commandResponse(reply, kind));
+        return submit(message(command.build()), false).thenApply(reply -> commandResponse(reply, kind));
     }
 
     /**

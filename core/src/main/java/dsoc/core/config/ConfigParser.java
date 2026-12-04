@@ -64,6 +64,7 @@ public final class ConfigParser {
         private LogLevel logLevel = LogLevel.INFO;
         private long snapshotThreshold = NodeConfig.DEFAULT_SNAPSHOT_THRESHOLD;
         private int logSegmentKib = NodeConfig.DEFAULT_LOG_SEGMENT_KIB;
+        private Optional<HostPort> metricsListen = Optional.empty();
         private final List<ClusterMember> members = new ArrayList<>();
 
         Parse(String source) {
@@ -81,7 +82,7 @@ public final class ConfigParser {
                 throw new ConfigException(errors);
             }
             return new NodeConfig(
-                    nodeId, clusterId, peerListen, clientListen, dataDir, logLevel, members, snapshotThreshold, logSegmentKib);
+                    nodeId, clusterId, peerListen, clientListen, dataDir, logLevel, members, snapshotThreshold, logSegmentKib, metricsListen);
         }
 
         private void parseLine(String raw) {
@@ -170,6 +171,16 @@ public final class ConfigParser {
                                     + NodeConfig.MAX_LOG_SEGMENT_KIB + ", got '" + value + "'");
                         } else {
                             logSegmentKib = (int) (long) kib.get();
+                        }
+                    }
+                }
+                case "metrics_listen" -> {
+                    if (firstOccurrence(key)) {
+                        final Optional<HostPort> address = HostPort.parse(value);
+                        if (address.isEmpty()) {
+                            errorAt("metrics_listen must be <host>:<port>, got '" + value + "'");
+                        } else {
+                            metricsListen = address;
                         }
                     }
                 }

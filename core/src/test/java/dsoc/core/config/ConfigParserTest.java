@@ -180,6 +180,14 @@ class ConfigParserTest {
     }
 
     @Test
+    void metricsListenIsOptional() throws ConfigException {
+        assertTrue(ConfigParser.parse(MINIMAL, "<config>").metricsListen().isEmpty());
+        assertEquals(new HostPort("0.0.0.0", 9100),
+                ConfigParser.parse(minimalWith("metrics_listen = 0.0.0.0:9100"), "<config>").metricsListen().orElseThrow());
+        expectError(minimalWith("metrics_listen = nonsense"), "metrics_listen must be <host>:<port>");
+    }
+
+    @Test
     void logSegmentSizeDefaultsAndCanBeSet() throws ConfigException {
         assertEquals(NodeConfig.DEFAULT_LOG_SEGMENT_KIB, ConfigParser.parse(MINIMAL, "<config>").logSegmentKib());
         assertEquals(256, ConfigParser.parse(minimalWith("log_segment_kib = 256"), "<config>").logSegmentKib());
