@@ -106,7 +106,11 @@ class RatisPropertiesTest {
                                 RaftServerConfigKeys.Read.setOption(p, RaftServerConfigKeys.Read.Option.DEFAULT)),
                 Arguments.of(
                         "leader.lease",
-                        (Consumer<RaftProperties>) p -> RaftServerConfigKeys.Read.setLeaderLeaseEnabled(p, true)));
+                        (Consumer<RaftProperties>) p -> RaftServerConfigKeys.Read.setLeaderLeaseEnabled(p, true)),
+                Arguments.of(
+                        "heartbeat-check",
+                        (Consumer<RaftProperties>) p ->
+                                RaftServerConfigKeys.Read.setLeaderHeartbeatCheckEnabled(p, false)));
     }
 
     @ParameterizedTest(name = "{0}")

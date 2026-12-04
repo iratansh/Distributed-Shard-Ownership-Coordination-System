@@ -72,6 +72,7 @@ public final class RatisProperties {
         RaftServerConfigKeys.Log.setAsyncFlushEnabled(properties, false);
         RaftServerConfigKeys.Read.setOption(properties, RaftServerConfigKeys.Read.Option.LINEARIZABLE);
         RaftServerConfigKeys.Read.setLeaderLeaseEnabled(properties, false);
+        RaftServerConfigKeys.Read.setLeaderHeartbeatCheckEnabled(properties, true);
 
         options.overrides().accept(properties);
         return properties;
@@ -91,6 +92,10 @@ public final class RatisProperties {
         if (RaftServerConfigKeys.Read.option(properties) != RaftServerConfigKeys.Read.Option.LINEARIZABLE) {
             violations.add(RaftServerConfigKeys.Read.OPTION_KEY
                     + " must be LINEARIZABLE: a deposed leader could otherwise serve stale reads");
+        }
+        if (!RaftServerConfigKeys.Read.leaderHeartbeatCheckEnabled(properties)) {
+            violations.add(RaftServerConfigKeys.Read.LEADER_HEARTBEAT_CHECK_ENABLED_KEY
+                    + " must be true: without it the leader answers ReadIndex without confirming its leadership");
         }
         if (RaftServerConfigKeys.Read.leaderLeaseEnabled(properties)) {
             violations.add(RaftServerConfigKeys.Read.LEADER_LEASE_ENABLED_KEY
