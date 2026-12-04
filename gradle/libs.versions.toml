@@ -6,6 +6,7 @@ ratis = "3.3.1"   # ADR-0005
 slf4j = "2.0.18"  # the SLF4J API version Ratis 3.3.1 is built against
 protobuf = "4.36.2"  # protobuf-java and protoc (ROADMAP M4)
 protobuf-plugin = "0.10.1"
+jmh = "1.37"   # benchmarks (ROADMAP M10)
 
 [libraries]
 ratis-server = { module = "org.apache.ratis:ratis-server", version.ref = "ratis" }
@@ -15,6 +16,8 @@ ratis-metrics-default = { module = "org.apache.ratis:ratis-metrics-default", ver
 slf4j-api = { module = "org.slf4j:slf4j-api", version.ref = "slf4j" }
 protobuf-java = { module = "com.google.protobuf:protobuf-java", version.ref = "protobuf" }
 protoc = { module = "com.google.protobuf:protoc", version.ref = "protobuf" }
+jmh-core = { module = "org.openjdk.jmh:jmh-core", version.ref = "jmh" }
+jmh-generator = { module = "org.openjdk.jmh:jmh-generator-annprocess", version.ref = "jmh" }
 
 [plugins]
 protobuf = { id = "com.google.protobuf", version.ref = "protobuf-plugin" }
