@@ -76,3 +76,15 @@ variable "budget_currency" {
   type        = string
   default     = "CAD"
 }
+
+variable "loadgen" {
+  description = "Create a load-generator VM (dsoc-load) in the same subnet, for benchmarks."
+  type        = bool
+  default     = false
+}
+
+variable "loadgen_machine_type" {
+  description = "Load-generator VM type: two full vCPUs (not shared-core), so it is not the bottleneck."
+  type        = string
+  default     = "e2-standard-2"
+}

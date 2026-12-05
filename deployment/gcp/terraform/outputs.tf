@@ -16,3 +16,12 @@ output "image_repository" {
 output "zone" {
   value = var.zone
 }
+
+output "members" {
+  description = "member list for clients: id@host:peer_port (clients use port 8001)."
+  value       = local.members
+}
+
+output "cluster_id" {
+  value = var.cluster_id
+}
