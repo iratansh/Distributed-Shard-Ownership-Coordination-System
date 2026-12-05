@@ -1,0 +1,129 @@
+g1 clients=1 duration=20.0s mix={WRITE=60, CAS=10, READ=30} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write           6        0   10.153   14.533   17.253   20.069   20.069   10.659
+read            3        0  509.945  521.445  526.297  526.297  526.297  309.162
+cas             1        0   10.893   18.139   18.139   18.139   18.139   11.620
+total          10 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}         10.277  (122 requests)
+  dsoc_client_request_seconds{op="read"}         308.763  (60 requests)
+  dsoc_raft_request_seconds{kind="command"}       10.139  (134 requests)
+  dsoc_raft_request_seconds{kind="read"}         308.520  (60 requests)
+  dsoc_statemachine_apply_seconds                  0.116  (402 requests)
+g1 clients=4 duration=20.0s mix={WRITE=60, CAS=10, READ=30} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write          80        0   27.957   43.906  139.785  191.771  193.620   29.909
+read           40        0   25.982   42.123  144.728  521.329  521.329   30.699
+cas            13        0   27.386   42.095  123.433  164.611  164.611   29.125
+total         133 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}         29.733  (1599 requests)
+  dsoc_client_request_seconds{op="read"}          30.512  (813 requests)
+  dsoc_raft_request_seconds{kind="command"}       29.520  (1852 requests)
+  dsoc_raft_request_seconds{kind="read"}          30.423  (813 requests)
+  dsoc_statemachine_apply_seconds                  0.043  (5559 requests)
+g1 clients=16 duration=20.0s mix={WRITE=60, CAS=10, READ=30} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write         281        0   35.068   48.059   62.232  155.919  161.099   35.110
+read          138        0   32.937   45.275   57.744  127.992  128.330   32.752
+cas            47        0   35.228   47.680   55.318  161.662  161.662   35.075
+total         465 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}         34.952  (5621 requests)
+  dsoc_client_request_seconds{op="read"}          32.634  (2763 requests)
+  dsoc_raft_request_seconds{kind="command"}       34.872  (6556 requests)
+  dsoc_raft_request_seconds{kind="read"}          32.580  (2763 requests)
+  dsoc_statemachine_apply_seconds                  0.010  (19672 requests)
+g1 clients=64 duration=20.0s mix={WRITE=60, CAS=10, READ=30} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write         905        0   42.982   57.860   67.807  134.631  152.596   43.735
+read          443        0   40.616   54.479   62.117  114.687  146.334   40.158
+cas           150        0   43.623   57.781   68.821  133.451  146.483   44.204
+total        1498 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}         43.382  (18134 requests)
+  dsoc_client_request_seconds{op="read"}          39.829  (8876 requests)
+  dsoc_raft_request_seconds{kind="command"}       43.348  (21157 requests)
+  dsoc_raft_request_seconds{kind="read"}          39.765  (8876 requests)
+  dsoc_statemachine_apply_seconds                  0.004  (63486 requests)
+node 1 metrics saved to docs/performance/metrics-g1.txt
+Stop-the-world pauses per node (from -Xlog:safepoint):
+  node 1: 45 pauses, total 224 ms, mean 4.98 ms, p99 12.42 ms, max 14.36 ms
+  node 2: 76 pauses, total 308 ms, mean 4.05 ms, p99 10.31 ms, max 11.21 ms
+  node 3: 40 pauses, total 174 ms, mean 4.35 ms, p99 10.29 ms, max 10.57 ms
+zgc clients=1 duration=20.0s mix={WRITE=60, CAS=10, READ=30} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write           6        0    9.301   14.595   16.630   17.037   17.037    9.675
+read            3        0  510.630  517.944  519.221  519.221  519.221  314.007
+cas             1        0    8.341   10.878   10.878   10.878   10.878    8.411
+total          10 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}          9.335  (125 requests)
+  dsoc_client_request_seconds{op="read"}         313.578  (59 requests)
+  dsoc_raft_request_seconds{kind="command"}        9.036  (137 requests)
+  dsoc_raft_request_seconds{kind="read"}         313.306  (59 requests)
+  dsoc_statemachine_apply_seconds                  0.109  (411 requests)
+zgc clients=4 duration=20.0s mix={WRITE=60, CAS=10, READ=30} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write         108        0   20.461   35.123  123.839  172.918  182.851   22.770
+read           54        0   19.337   33.233  122.889  189.149  191.937   21.253
+cas            17        0   20.189   31.041   37.061  168.601  168.601   21.753
+total         180 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}         22.627  (2173 requests)
+  dsoc_client_request_seconds{op="read"}          21.102  (1075 requests)
+  dsoc_raft_request_seconds{kind="command"}       22.405  (2524 requests)
+  dsoc_raft_request_seconds{kind="read"}          21.024  (1075 requests)
+  dsoc_statemachine_apply_seconds                  0.038  (7565 requests)
+zgc clients=16 duration=20.0s mix={WRITE=60, CAS=10, READ=30} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write         239        0   40.645   54.524   62.961  160.929  181.125   41.091
+read          118        0   38.572   52.056   60.972  160.658  169.256   38.645
+cas            39        0   41.867   54.870   64.142  162.335  162.335   41.867
+total         396 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}         40.831  (4784 requests)
+  dsoc_client_request_seconds{op="read"}          38.340  (2368 requests)
+  dsoc_raft_request_seconds{kind="command"}       40.891  (5575 requests)
+  dsoc_raft_request_seconds{kind="read"}          38.293  (2368 requests)
+  dsoc_statemachine_apply_seconds                  0.012  (16721 requests)
+zgc clients=64 duration=20.0s mix={WRITE=60, CAS=10, READ=30} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write         912        0   42.959   61.370   74.909  159.684  163.228   43.672
+read          449        0   39.600   56.969   69.565  155.997  161.681   39.390
+cas           151        0   42.903   60.224   73.115  146.480  161.288   43.603
+total        1511 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}         43.305  (18309 requests)
+  dsoc_client_request_seconds{op="read"}          39.045  (9016 requests)
+  dsoc_raft_request_seconds{kind="command"}       43.118  (21336 requests)
+  dsoc_raft_request_seconds{kind="read"}          38.925  (9016 requests)
+  dsoc_statemachine_apply_seconds                  0.006  (63945 requests)
+node 1 metrics saved to docs/performance/metrics-zgc.txt
+Stop-the-world pauses per node (from -Xlog:safepoint):
+  node 1: 18 pauses, total 2 ms, mean 0.09 ms, p99 0.22 ms, max 0.67 ms
+  node 2: 12 pauses, total 1 ms, mean 0.08 ms, p99 0.07 ms, max 0.61 ms
+  node 3: 12 pauses, total 1 ms, mean 0.12 ms, p99 0.20 ms, max 0.78 ms
+g1-readonly clients=1 duration=20.0s mix={READ=100} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+read        16802        0    0.051    0.088    0.145    0.529  522.664    0.059
+total       16802 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="read"}           0.025  (338300 requests)
+  dsoc_raft_request_seconds{kind="command"}        7.914  (1 requests)
+  dsoc_raft_request_seconds{kind="read"}           0.017  (338264 requests)
+  dsoc_statemachine_apply_seconds                  1.367  (3 requests)
+g1-readonly clients=16 duration=20.0s mix={READ=100} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+read        30056        0    0.438    0.767    1.449    4.604  785.435    0.532
+total       30056 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="read"}           0.147  (602300 requests)
+  dsoc_raft_request_seconds{kind="command"}       10.361  (18 requests)
+  dsoc_raft_request_seconds{kind="read"}           0.037  (602300 requests)
+  dsoc_statemachine_apply_seconds                  0.135  (54 requests)
+node 1 metrics saved to docs/performance/metrics-g1-readonly.txt
+Stop-the-world pauses per node (from -Xlog:safepoint):
+  node 1: 200 pauses, total 217 ms, mean 1.08 ms, p99 5.76 ms, max 30.40 ms
+  node 2: 4 pauses, total 13 ms, mean 3.20 ms, p99 4.03 ms, max 6.50 ms
+  node 3: 5 pauses, total 24 ms, mean 4.89 ms, p99 5.51 ms, max 11.87 ms
