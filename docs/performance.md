@@ -2,7 +2,7 @@
 
 Methodology and measured results (ROADMAP M10, [ADR-0013](decisions/0013-metrics-and-benchmarks.md)). Every number here was produced by the commands shown, on the machine described; raw results are in [`docs/performance/`](performance/).
 
-> **Scope.** All results so far come from **one machine**: an Apple M2 Pro laptop (10 cores, 16 GiB), macOS, JDK 25.0.2 (Temurin), with every node a separate JVM on loopback. They show relative costs and where time goes. They are **not** distributed-cluster performance: there is no network latency between nodes, `fsync` on macOS does not flush the drive cache, and all nodes share the CPU. Cluster numbers come with the GCP deployment (M11).
+> **Scope.** All results so far come from **one machine**: an Apple M2 Pro laptop (10 cores, 16 GiB), macOS, JDK 25.0.2 (Temurin), with every node a separate JVM on loopback. They show relative costs and where time goes. They are **not** distributed-cluster performance: there is no network latency between nodes, `fsync` on macOS does not flush the drive cache, and all nodes share the CPU. Cluster results from three GCE VMs are in [GCE cluster](#gce-cluster-m11).
 
 ## Tools
 
@@ -128,6 +128,81 @@ for v in 10ms 0ms; do NODE_OPTS=-Ddsoc.ratis.raft.server.log.appender.wait-time.
 ```
 
 0 ms is worse in every pair, by 2 to 5× in throughput: without the wait, appenders send smaller batches more often, so there are more round trips and more flushes per entry. **The default stays.** The spread between pairs also shows how noisy this machine is.
+
+## GCE cluster (M11)
+
+Three nodes on Compute Engine, created with Terraform ([deployment.md](deployment.md)) on 2026-12-03 and deleted the same evening:
+
+- **Zone:** us-central1-a, Ubuntu 24.04, JDK 25 in Docker (`eclipse-temurin:25-jre`), G1 with `-XX:MaxRAMPercentage=50`.
+- **Disks:** a 10 GB `pd-balanced` disk per node for `data_dir`.
+- **Load:** `dsoc-load` ran on a separate e2-standard-2 VM in the same zone, with the workload described in [Cluster latency](#cluster-latency) but a 10 s warm-up and a 30 s measurement.
+- **Nodes:** first e2-small (2 shared vCPUs billed as 0.5, 2 GB), then the same disks and data on e2-standard-2 (2 vCPUs, 8 GB). Resizing restarted all three nodes, which recovered from their disks and elected a new leader on their own.
+
+Commands: `deployment/gcp/bench-gce.sh <label> 1 4 16 64` and `deployment/gcp/drill-leader-kill.sh 10`. Raw results:
+
+- `gce-<type>.tsv` and `.txt`, and their `-readonly` variants;
+- per-node metrics, CPU, TCP retransmits and pause statistics in `metrics-gce-e2std2-*.txt` and `nodes-gce-e2small-*.txt`;
+- the drill in `drill-leader-kill.tsv`.
+
+### Throughput and latency
+
+| Nodes | Clients | ops/s | Write p50 | p99 | p99.9 |
+|---|---:|---:|---:|---:|---:|
+| e2-small | 1 | 21 | 6.2 ms | 10.8 ms | 16.6 ms |
+| | 4 | 1,017 | 3.5 | 8.7 | 30.9 |
+| | 16 | 2,950 | 3.7 | 28.4 | 188 |
+| | 64 | 1,573 | 9.3 | 221 | 254 |
+| e2-standard-2 | 1 | 16 | 6.8 | 13.9 | 17.7 |
+| | 4 | 878 | 4.3 | 8.3 | 29.6 |
+| | 16 | 2,875 | 5.1 | 11.4 | 58.1 |
+| | 64 | **5,738** | 10.7 | **25.5** | 118 |
+
+Linearizable reads only:
+
+| Nodes | Clients | ops/s | p50 | p99 | p99.9 |
+|---|---:|---:|---:|---:|---:|
+| e2-small | 1 | 2,526 | 0.32 ms | 0.57 ms | 1.4 ms |
+| | 16 | 4,111 | 0.92 | 189 | 190 |
+| e2-standard-2 | 1 | 2,257 | 0.41 | 0.63 | 1.1 |
+| | 16 | **17,969** | 0.86 | **1.3** | 5.1 |
+
+At one client, throughput is low for the reason found on the laptop: a read that follows a write waits for the next heartbeat (about 500 ms, [Reads](#reads)).
+
+### What differs from the laptop
+
+- **Flushes are fast on Persistent Disk.** The Raft log's `fsync` took 0.64 to 1.03 ms at the median and 1.2 to 2.5 ms at p99, on all three nodes and both machine types, (Ratis `syncTime`), against about 4 ms on the laptop. Writes at a few clients take 3.5 to 4.3 ms end to end, so commits are no longer flush-bound at low load.
+- **Our code is still a small part.** At 64 clients on e2-standard-2, a write spent 9.3 ms on the node, of which 8.6 ms was waiting for Ratis and 0.008 ms was applying.
+- **e2-small runs out of CPU, and GC pauses become the tail.** On e2-small the leader's stop-the-world pauses reached 239 ms at p99 (243 ms max). They were G1 young and remark pauses on a heap of about 200 MB, which normally take a few milliseconds; the followers peaked at 67 to 72 ms. Their GC threads did not get CPU: e2-small sustains half a vCPU. That matches the cliff at 64 clients (p95 200 ms, throughput falling to 1,573 ops/s) and the 189 ms read p99 at 16 clients. The network is ruled out: TCP retransmitted 0.02 % of the leader's segments.
+- **On e2-standard-2** throughput at 64 clients is 3.6× higher and write p99 is 25.5 ms instead of 221 ms. GC pauses are still long for such a small heap (mean 31 to 35 ms, max 111 to 172 ms), so JVM sizing remains open (ROADMAP M11).
+
+### Leader crash drill
+
+On e2-standard-2: 10 times, the leader's process was killed with SIGKILL while 8 clients wrote continuously. systemd restarted the killed node, and it caught up before the next kill. The client-observed gap is the longest single request of the run: requests in flight at the crash waited for a new election (timeout 1 to 2 s) and the client's retry.
+
+| | Result |
+|---|---|
+| Elections | 10 (term 2 → 12), one per kill |
+| Requests failed | 0 in all 10 runs |
+| Longest client stall, 9 valid kills | min 2.31 s, median 2.77 s, mean 2.95 s, max 3.75 s |
+| Write p99 over each 30 s run, including the crash (9 valid kills) | 15.7 to 24.1 ms |
+
+Kill 5's longest request was 78 ms, although an election did happen. The kill most likely landed outside the measured window, which the script cannot confirm, so kill 5 is excluded rather than counted as a fast recovery. Shorter election timeouts would shorten the gap, at the cost of needless elections during GC pauses like those on e2-small. They stay at 1 to 2 s until JVM sizing is settled.
+
+## Shard movement on membership changes
+
+`PlacementMovement` (`benchmarks` module) counts how many shards change owner when a member joins: rendezvous hashing (the system's placement, ADR-0011) against `hash(shard) mod n`. It uses 1,024 shards in each of 20 maps and is deterministic. Output: [`placement-movement.txt`](performance/placement-movement.txt).
+
+```sh
+./gradlew :benchmarks:compileJava
+java -cp benchmarks/build/classes/java/main:sharding/build/classes/java/main dsoc.benchmarks.PlacementMovement 1024 20
+```
+
+| Join | Rendezvous | Modulo | Minimum possible, 1/(n+1) |
+|---|---:|---:|---:|
+| 2 → 3 | 33.1 % | 66.9 % | 33.3 % |
+| 3 → 4 | 24.6 % | 75.4 % | 25.0 % |
+| 4 → 5 | 20.0 % | 79.9 % | 20.0 % |
+| 8 → 9 | 11.3 % | 88.8 % | 11.1 % |
 
 ## Bottlenecks and next steps
 

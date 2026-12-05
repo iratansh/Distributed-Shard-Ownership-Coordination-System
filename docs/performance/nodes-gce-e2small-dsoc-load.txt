@@ -1,0 +1,12 @@
+
+
+host dsoc-load.us-central1-a.c.idyllic-vehicle-423600-p4.internal nproc 2 uptime_s 498.46
+cpu since boot: user 9.3% system 3.9% iowait 1.4% steal 0.4% idle 83.3%
+TcpOutSegs                      527100             0.0
+TcpRetransSegs                  23                 0.0
+TcpExtListenOverflows           0                  0.0
+TcpExtListenDrops               0                  0.0
+TcpExtTCPLostRetransmit         16                 0.0
+TcpExtTCPTimeouts               21                 0.0
+TcpExtTCPSynRetrans             21                 0.0
+TcpExtTCPDelivered              516568             0.0

@@ -1,0 +1,26 @@
+
+
+host dsoc-3.us-central1-a.c.idyllic-vehicle-423600-p4.internal nproc 2 uptime_s 497.05
+cpu since boot: user 12.4% system 3.8% iowait 6.1% steal 0.3% idle 75.6%
+TcpOutSegs                      95353              0.0
+TcpRetransSegs                  298                0.0
+TcpExtListenOverflows           0                  0.0
+TcpExtListenDrops               0                  0.0
+TcpExtTCPLostRetransmit         22                 0.0
+TcpExtTCPTimeouts               28                 0.0
+TcpExtTCPSynRetrans             28                 0.0
+TcpExtTCPDelivered              73072              0.0
+safepoints: 96, total 1766 ms, mean 18.39 ms, p99 64.80 ms, max 71.75 ms
+129
+process_cpu_seconds_total 93.91
+process_uptime_seconds 397.375
+# HELP ratis_3_group_8DA0DA5F94CD_ratis_log_worker_3_group_8DA0DA5F94CD_syncTime_count Ratis timer ratis.log_worker.3@group-8DA0DA5F94CD.syncTime (sliding window), seconds
+# TYPE ratis_3_group_8DA0DA5F94CD_ratis_log_worker_3_group_8DA0DA5F94CD_syncTime_count counter
+ratis_3_group_8DA0DA5F94CD_ratis_log_worker_3_group_8DA0DA5F94CD_syncTime_count 59487
+# HELP ratis_3_group_8DA0DA5F94CD_ratis_log_worker_3_group_8DA0DA5F94CD_syncTime_seconds Ratis timer ratis.log_worker.3@group-8DA0DA5F94CD.syncTime (sliding window), seconds
+# TYPE ratis_3_group_8DA0DA5F94CD_ratis_log_worker_3_group_8DA0DA5F94CD_syncTime_seconds gauge
+ratis_3_group_8DA0DA5F94CD_ratis_log_worker_3_group_8DA0DA5F94CD_syncTime_seconds{quantile="mean"} 0.0011440271294114795
+ratis_3_group_8DA0DA5F94CD_ratis_log_worker_3_group_8DA0DA5F94CD_syncTime_seconds{quantile="0.5"} 0.001033976
+ratis_3_group_8DA0DA5F94CD_ratis_log_worker_3_group_8DA0DA5F94CD_syncTime_seconds{quantile="0.99"} 0.002516027
+ratis_3_group_8DA0DA5F94CD_ratis_log_worker_3_group_8DA0DA5F94CD_flushTime_seconds{quantile="0.99"} 0.003089364
+dsoc_raft_is_leader 0

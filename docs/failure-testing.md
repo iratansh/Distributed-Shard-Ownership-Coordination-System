@@ -73,6 +73,21 @@ A checker that accepts everything would make every test pass. So:
 
 The lease checker (`LeaseChecker`) has unit tests for each rule, and its own negative control (`detectsHoldersThatOvertrustTheirLeases`): holders that trust their leases 2 s longer than the cluster said must produce overlapping windows, and do.
 
+### Repeated lease runs
+
+`scripts/lease-chaos-runs.sh 40` ran the lease chaos test 40 times with fresh seeds on 2026-12-03. The setup was the local one: 3 nodes in Docker, 4 holders, 2 s leases, 30 s of faults per run. Raw rows: [`docs/performance/lease-chaos-runs.tsv`](performance/lease-chaos-runs.tsv).
+
+| | Total over 39 checked runs |
+|---|---:|
+| Ownership grants | 528 |
+| Writes accepted by the fenced resource | 11,896 |
+| Stale writes rejected by fencing (holders that resumed after their lease expired) | 304 (2 to 12 per run) |
+| Holder pauses past the lease | 447 |
+| Faults injected (the default schedule: process kills and pauses, partitions, slow network) | 231 |
+| **Overlapping validity windows, or stale tokens accepted** | **0** |
+
+Run 4 failed before producing a report, so there was no history to check. Its cause is unknown: the version of the script used then did not keep logs, and it now keeps those of failed runs. It is counted as excluded, not as a pass.
+
 ## Not yet covered
 
 - Partitions that split clients from a majority (only a single node is cut off from clients); client crashes.

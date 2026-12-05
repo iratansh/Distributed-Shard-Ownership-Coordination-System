@@ -1,0 +1,26 @@
+
+
+host dsoc-1.us-central1-a.c.idyllic-vehicle-423600-p4.internal nproc 2 uptime_s 490.13
+cpu since boot: user 17.9% system 7.3% iowait 4.4% steal 0.0% idle 67.9%
+TcpOutSegs                      730626             0.0
+TcpRetransSegs                  138                0.0
+TcpExtListenOverflows           0                  0.0
+TcpExtListenDrops               0                  0.0
+TcpExtTCPLostRetransmit         25                 0.0
+TcpExtTCPTimeouts               33                 0.0
+TcpExtTCPSynRetrans             32                 0.0
+TcpExtTCPDelivered              670915             0.0
+safepoints: 119, total 4182 ms, mean 35.15 ms, p99 238.93 ms, max 242.69 ms
+155
+process_cpu_seconds_total 249.26
+process_uptime_seconds 389.543
+flushTime_seconds{quantile="0.99"} 0.001873717
+# HELP syncTime_count Ratis timer ratis.log_worker.1@group-8DA0DA5F94CD.syncTime (sliding window), seconds
+# TYPE syncTime_count counter
+syncTime_count 94684
+# HELP syncTime_seconds Ratis timer ratis.log_worker.1@group-8DA0DA5F94CD.syncTime (sliding window), seconds
+# TYPE syncTime_seconds gauge
+syncTime_seconds{quantile="mean"} 0.0020388688747082196
+syncTime_seconds{quantile="0.5"} 6.56155E-4
+syncTime_seconds{quantile="0.99"} 0.001960238
+dsoc_raft_is_leader 1

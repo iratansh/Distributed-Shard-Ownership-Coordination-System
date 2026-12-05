@@ -1,0 +1,18 @@
+gce-e2std2-readonly clients=1 duration=30.0s mix={READ=100} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+read         2257        0    0.414    0.548    0.628    1.141  520.892    0.439
+total        2257 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="read"}           0.106  (67972 requests)
+  dsoc_raft_request_seconds{kind="command"}       10.807  (3 requests)
+  dsoc_raft_request_seconds{kind="read"}           0.083  (67972 requests)
+  dsoc_statemachine_apply_seconds                  0.794  (9 requests)
+gce-e2std2-readonly clients=16 duration=30.0s mix={READ=100} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+read        17969        0    0.862    1.095    1.295    5.115  507.643    0.889
+total       17969 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="read"}           0.250  (541788 requests)
+  dsoc_raft_request_seconds{kind="command"}        4.400  (48 requests)
+  dsoc_raft_request_seconds{kind="read"}           0.054  (541780 requests)
+  dsoc_statemachine_apply_seconds                  0.090  (144 requests)

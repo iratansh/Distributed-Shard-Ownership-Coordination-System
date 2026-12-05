@@ -1,0 +1,48 @@
+gce-e2small clients=1 duration=30.0s mix={READ=30, WRITE=60, CAS=10} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write          12        0    6.152    9.114   10.777   16.617   16.617    6.373
+read            6        0    3.853  507.684  509.330  509.492  509.492  140.073
+cas             2        0    5.895   10.128   20.373   20.373   20.373    6.800
+total          21 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}          5.669  (371 requests)
+  dsoc_client_request_seconds{op="read"}         139.367  (195 requests)
+  dsoc_raft_request_seconds{kind="command"}        5.013  (434 requests)
+  dsoc_raft_request_seconds{kind="read"}         138.975  (195 requests)
+  dsoc_statemachine_apply_seconds                  0.184  (1299 requests)
+gce-e2small clients=4 duration=30.0s mix={READ=30, WRITE=60, CAS=10} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write         610        0    3.472    5.764    8.695   30.865   66.113    3.909
+read          307        0    3.381    5.440    7.717   31.447  504.410    3.950
+cas           100        0    3.521    5.844    7.962   26.374   65.206    3.925
+total        1017 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}          3.500  (18395 requests)
+  dsoc_client_request_seconds{op="read"}           3.538  (9267 requests)
+  dsoc_raft_request_seconds{kind="command"}        3.339  (21412 requests)
+  dsoc_raft_request_seconds{kind="read"}           3.363  (9267 requests)
+  dsoc_statemachine_apply_seconds                  0.020  (64201 requests)
+gce-e2small clients=16 duration=30.0s mix={READ=30, WRITE=60, CAS=10} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write        1766        0    3.728    6.324   28.439  187.676  250.517    5.460
+read          893        0    3.547    5.840   25.530  187.038  252.965    5.229
+cas           292        0    3.765    6.395   31.203  188.090  252.026    5.643
+total        2950 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}          4.765  (53450 requests)
+  dsoc_client_request_seconds{op="read"}           4.386  (26998 requests)
+  dsoc_raft_request_seconds{kind="command"}        4.570  (62276 requests)
+  dsoc_raft_request_seconds{kind="read"}           4.122  (26997 requests)
+  dsoc_statemachine_apply_seconds                  0.008  (186333 requests)
+gce-e2small clients=64 duration=30.0s mix={READ=30, WRITE=60, CAS=10} keys=1000 value=100B
+op          ops/s   errors   p50 ms   p95 ms   p99 ms p99.9 ms   max ms  mean ms
+write         942        0    9.345  200.857  221.097  253.794  444.672   41.106
+read          471        0    8.875  200.265  223.644  252.955  444.670   39.939
+cas           160        0    9.343  200.643  218.237  252.167  444.497   40.439
+total        1573 ops/s
+mean time per request on the nodes (ms), from metrics deltas:
+  dsoc_client_request_seconds{op="write"}         23.175  (28376 requests)
+  dsoc_client_request_seconds{op="read"}          21.267  (14192 requests)
+  dsoc_raft_request_seconds{kind="command"}       16.711  (33190 requests)
+  dsoc_raft_request_seconds{kind="read"}          14.639  (14203 requests)
+  dsoc_statemachine_apply_seconds                  0.020  (99714 requests)
