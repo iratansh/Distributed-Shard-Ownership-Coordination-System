@@ -8,3 +8,11 @@ bin/
 
 # macOS
 .DS_Store
+
+# Terraform (deployment/gcp/terraform): local state and variables hold project details
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log

@@ -1,0 +1,11 @@
+# Copy to terraform.tfvars (ignored by git) and fill in. See docs/deployment.md.
+project_id      = "my-project-id"
+billing_account = "XXXXXX-XXXXXX-XXXXXX" # gcloud billing projects describe <project_id>
+
+# Defaults, shown for reference:
+# region          = "us-central1"
+# zone            = "us-central1-a"
+# node_count      = 3
+# machine_type    = "e2-small"
+# monthly_budget  = 75
+# budget_currency = "CAD" # must match the billing account: gcloud billing accounts describe <id>
