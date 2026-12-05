@@ -170,13 +170,20 @@ Since ADR-0005 this layer carries the **client API** (served since M6); peer-to-
 
 ## M11: GCP deployment
 
-- [ ] Cost estimate (machine type, disks, network) and a Cloud Billing budget with alerts **before** provisioning (ADR-0006).
-- [ ] `gcloud` provisioning scripts in `deployment/gcp/`: custom-mode VPC, three e2 VMs without external IPs, firewall rules by network tag, SSH via IAP.
-- [ ] Deployment via Docker images (JRE base, e.g. `eclipse-temurin:25-jre`) pulled from Artifact Registry; `member` entries use GCE internal DNS names.
-- [ ] Persistent Disk for `data_dir`; fsync latency on it measured.
-- [ ] JVM sizing for small e2 VMs: heap limits, GC choice, container-aware memory settings.
-- [ ] Failure drills on the real cluster (leader kill, follower restart, partition via `iptables` on the VMs).
-- [ ] Prometheus/Grafana, log access, and an operations runbook.
+Provisioned with Terraform, using whichever GCP services the deployment needs (AGENTS.md §7, [ADR-0014](docs/decisions/0014-terraform-and-gcp-services.md), amending ADR-0006). Guide and cost estimate: [docs/deployment.md](docs/deployment.md).
+
+- [x] Cost estimate (machine type, disks, network): about CA$0.10 an hour for three e2-small nodes while the cluster exists.
+- [x] A Cloud Billing budget with alerts, created by Terraform before any VM.
+- [x] Terraform in `deployment/gcp/terraform/`: custom-mode VPC, Cloud NAT, three e2 VMs without external IPs, firewall rules by network tag, SSH through IAP. `up.sh` creates a cluster with one command and `down.sh` deletes it.
+- [x] Docker image (`eclipse-temurin:25-jre`) pushed to Artifact Registry; `member` entries use GCE internal DNS names; explicit bootstrap (no automatic formatting of replaced disks).
+- [x] First deployment (2026-12-03): cluster formed on first boot, benchmarked, resized, drilled and destroyed. The steps of `up.sh` were run one at a time; the script itself has not been run end to end yet.
+- [x] Persistent Disk for `data_dir`; Raft log fsync on `pd-balanced` measured at 0.64 to 1.03 ms median (docs/performance.md).
+- [ ] JVM sizing for small e2 VMs. Measured: on e2-small the leader's G1 pauses reach about 240 ms (starved of CPU), and on e2-standard-2 they are still 31 ms on average. Heap and GC settings are still to tune.
+- [x] Benchmarks from a load-generator VM inside the VPC, on e2-small and e2-standard-2 (docs/performance.md).
+- [ ] Ratis tuning deferred from M10, now on real disks and network.
+- [x] Leader-kill drill: 10 kills, 0 failed requests, clients stalled 2.3 to 3.8 s. All nodes were also restarted together (by the resize).
+- [ ] Partition drills via `iptables` on the VMs, and lease and fencing checks against the real cluster.
+- [ ] Prometheus/Grafana, log access, and an operations runbook for the cloud cluster.
 
 **Exit criteria:** the Definition of Done in AGENTS.md §12 deployment section is satisfied.
 
@@ -188,4 +195,4 @@ Since ADR-0005 this layer carries the **client API** (served since M6); peer-to-
 - **Failure injection before client features:** the M5 harness exists before the client API, leases and sharding, which are all tested with it.
 - **Client sessions / idempotency (M6)** precede leases, which depend on them.
 - **Membership changes (M9)** added; required for long-running operation and adding nodes.
-- **Implementation language** changed from C++ to Java after M2 (ADR-0004); **deployment** moved from AWS to GCP (ADR-0006). AGENTS.md was updated to match.
+- **Implementation language** changed from C++ to Java after M2 (ADR-0004); **deployment** moved from AWS to GCP (ADR-0006), provisioned with Terraform (ADR-0014). AGENTS.md was updated to match.
