@@ -3,7 +3,9 @@ Manage ownership of resources across a cluster of machines
 
 Implemented in Java 25 ([ADR-0004](docs/decisions/0004-implementation-language-java.md)). Consensus uses [Apache Ratis](https://ratis.apache.org) ([ADR-0005](docs/decisions/0005-consensus-apache-ratis.md)); the deployment target is a three-node cluster on GCP Compute Engine ([ADR-0006](docs/decisions/0006-deployment-gcp-compute-engine.md)).
 
-Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, a replicated state machine (linearizable registers, crash-safe snapshots), a failure-testing harness (fault injection in Docker, a linearizability checker), a client API with exactly-once sessions, ownership leases with fencing tokens, shard maps that assign shards to application workers, and membership changes (`dsoc-admin`) are implemented. Observability, performance work and deployment are planned; see [ROADMAP.md](ROADMAP.md).
+Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, a replicated state machine (linearizable registers, crash-safe snapshots), a failure-testing harness (fault injection in Docker, a linearizability checker), a client API with exactly-once sessions, ownership leases with fencing tokens, shard maps that assign shards to application workers, membership changes (`dsoc-admin`), Prometheus metrics and benchmarks (single-machine results in [docs/performance.md](docs/performance.md)) are implemented. Deployment is planned; see [ROADMAP.md](ROADMAP.md).
+
+**Known limitation:** reads (`Read`, `GetOwner`) can be stale for a short window after a leader is deposed, because of a short-cut in Ratis's ReadIndex; writes, leases and fencing tokens are unaffected. See [docs/consensus.md](docs/consensus.md#commands-and-queries).
 
 ## Development
 
@@ -30,7 +32,9 @@ Code compiles with `-Xlint:all -Werror` and Error Prone, and tests run with asse
 | `client` | Java client library for the client API: sessions, retries, leader redirects, leases, ownership watches, `FencingGuard` for downstream resources, and `ShardWorker` for shard-map members ([docs/client-api.md](docs/client-api.md), [docs/lease-design.md](docs/lease-design.md)) |
 | `node` | The `dsoc-node` application, including the client API server; multi-process tests |
 | `chaos` | Failure testing: operation histories, a linearizability checker, and fault injection against nodes in Docker ([docs/failure-testing.md](docs/failure-testing.md)) |
-| `tools` | `dsoc-admin` for membership changes ([docs/operations.md](docs/operations.md)); the `dsoc-echo` demo; networking integration tests |
+| `benchmarks` | JMH microbenchmarks of the state machine, frame codec and placement |
+| `observability` | Metrics registry, Prometheus text format and `/metrics` endpoint, JVM metrics; JDK only ([docs/performance.md](docs/performance.md)) |
+| `tools` | `dsoc-admin` for membership changes ([docs/operations.md](docs/operations.md)); `dsoc-load`, a closed-loop load generator ([docs/performance.md](docs/performance.md)); the `dsoc-echo` demo; networking integration tests |
 
 ### Running on Linux
 

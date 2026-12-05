@@ -154,16 +154,17 @@ Since ADR-0005 this layer carries the **client API** (served since M6); peer-to-
 
 ## M10: Observability and performance
 
-- [ ] Prometheus metrics endpoint, including Ratis's own metrics.
-- [ ] Load generator (in the `tools` module).
-- [ ] `benchmarks` module with JMH; profiling with JDK Flight Recorder and async-profiler.
-- [ ] Commit-latency breakdown: client path (our NIO layer), Ratis replication (gRPC), Ratis log flush, state-machine apply.
-- [ ] Ratis tuning (batching, flush, election timeouts vs measured GC pauses), each with before/after numbers.
-- [ ] GC behaviour: pause logging, allocation-rate profiling, ZGC vs G1 comparison under load.
-- [ ] Evaluate NIO overheads found by profiling (direct vs heap buffers, buffer pooling, selected-key churn).
-- [ ] Only if measurements justify it: a custom Ratis `RpcFactory` over our NIO layer.
-- [ ] Latency histograms: p50 / p95 / p99 / p99.9; consensus vs. local latency tracked separately.
-- [ ] `docs/performance.md` with reproducible methodology.
+- [x] Prometheus metrics endpoint, including Ratis's own metrics ([ADR-0013](docs/decisions/0013-metrics-and-benchmarks.md)).
+- [x] Load generator (`dsoc-load`, in the `tools` module).
+- [x] `benchmarks` module with JMH; profiling with JDK Flight Recorder. (async-profiler not used: JFR answered the questions so far.)
+- [x] Commit-latency breakdown: client path (our NIO layer), waiting for Ratis, Ratis log flush, state-machine apply.
+- [ ] Ratis tuning (batching, flush, election timeouts vs measured GC pauses), each with before/after numbers. Deferred to M11: on one laptop with loopback and macOS `fsync`, tuning results would not carry over. Nodes accept `-Ddsoc.ratis.<key>=<value>` for these experiments, still subject to the safety check.
+- [x] GC behaviour: pause logging, allocation profiling, ZGC vs G1 comparison under load.
+- [x] Evaluate NIO overheads found by profiling: none found worth changing (the node's own time is under 0.2 ms of 10–50 ms).
+- [x] Only if measurements justify it: a custom Ratis `RpcFactory` over our NIO layer. Not justified: replication time is dominated by log flushes, not transport.
+- [x] Latency histograms: p50 / p95 / p99 / p99.9; consensus vs. local latency tracked separately.
+- [x] `docs/performance.md` with reproducible methodology.
+- [ ] Found in M10: Ratis's ReadIndex answers without a fresh leadership check when the commit index has not advanced, so a deposed leader can serve stale reads for a window ([consensus.md](docs/consensus.md#commands-and-queries)). Needs a fix and a failure test.
 
 **Exit criteria:** reproducible benchmark results committed; bottlenecks documented.
 

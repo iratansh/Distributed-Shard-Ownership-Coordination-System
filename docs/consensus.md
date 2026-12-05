@@ -54,6 +54,7 @@ Any register command may carry a session reference `(session_id, sequence)`, and
 
 - **Revisions.** A register's revision is the Raft log index of its last write, so revisions strictly increase across registers, leaders and restarts. Ratis writes its own entries too, so revisions are not consecutive.
 - **Consistency.** Commands are linearizable: each is applied once it is committed, at its log position. Queries sent through Ratis's read-only path are linearizable too, because Ratis performs a ReadIndex round with `raft.server.read.option = LINEARIZABLE`. Stale reads from a chosen replica (`sendStaleRead`) are not linearizable and are used only by tests and diagnostics.
+- **Known limitation: ReadIndex short-cut (found in M10, not yet fixed).** In Ratis 3.3.1 a leader confirms its leadership for a read by a heartbeat round, *unless* its commit index is no higher than one a majority has already acknowledged; then it answers at once (`ReadIndexHeartbeats.addAppendEntriesListener`). A leader that has been deposed but has not yet noticed (it steps down after hearing from no majority for the maximum election timeout, longer if it is paused) keeps a frozen commit index, so it can answer reads with values a new leader has since overwritten. Reads are therefore linearizable only under a timing assumption, as with a leader lease, not unconditionally. Writes, leases and fencing tokens are unaffected: they go through the log. The fix is open; see [performance.md](performance.md#reads).
 - **Rejections are results.** Malformed commands, invalid arguments (empty key, key over 256 bytes, value over 64 KiB) and failed compare-and-set preconditions return a `Rejection`, identically on every replica. They still consume their log index.
 - **Duplicates.** Commands in a client session are applied at most once per `(session_id, sequence)`, across leader changes, snapshots and restarts (next section). Commands without a session (used only by tests through Ratis's client) are deduplicated only by Ratis's in-memory retry cache.
 
@@ -143,8 +144,9 @@ Set explicitly in `RatisProperties.forNode` and checked by `RatisProperties.requ
 | `raft.server.log.async-flush.enabled` | `false` |
 | `raft.server.read.option` | `LINEARIZABLE` |
 | `raft.server.read.leader.lease.enabled` | `false` |
+| `raft.server.read.leader.heartbeat-check.enabled` | `true` (Ratis's default; pinned in M10 because node overrides could otherwise turn it off) |
 
-**Election timeouts** are 1–2 s (`ConsensusOptions.DEFAULTS`), longer than Ratis's 150–300 ms defaults, so GC pauses and throttled shared-core VMs do not cause needless elections. The cost is slower failover: a crashed leader is replaced after roughly 1–2 s plus an election round. They will be tuned against measured pause times in M10.
+**Election timeouts** are 1–2 s (`ConsensusOptions.DEFAULTS`), longer than Ratis's 150–300 ms defaults, so GC pauses and throttled shared-core VMs do not cause needless elections. The cost is slower failover: a crashed leader is replaced after roughly 1–2 s plus an election round. M10 measured stop-the-world pauses of at most 14 ms with G1 and under 1 ms with ZGC on one machine ([performance.md](performance.md#garbage-collection-g1-and-zgc)), well inside 1 s, so the timeouts stay until they are measured on GCE.
 
 ## Threading
 
