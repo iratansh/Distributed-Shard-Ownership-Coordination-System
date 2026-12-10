@@ -1,6 +1,6 @@
 # Leases and fencing
 
-How ownership leases work, and the assumptions they rest on (ROADMAP M7). Decision record: [ADR-0010](decisions/0010-leases-and-fencing.md). Operations: [client-api.md](client-api.md).
+How ownership leases work, and the assumptions they rest on. Decision record: [ADR-0010](decisions/0010-leases-and-fencing.md). Operations: [client-api.md](client-api.md).
 
 ## In one paragraph
 
@@ -41,7 +41,7 @@ new leader:          t (takes over) ──────────────�
 - The leader measures from `a`, when it **applied** the command, which is after `s`. A new leader measures from `t`, when it became ready, which is after every commit of its predecessor.
 - `margin = duration / 50 + 100 ms` (2 % plus 100 ms). For a 10 s lease the holder may act for 9.7 s; for a 1 s lease, 0.88 s.
 
-## Assumptions (AGENTS.md §5.6)
+## Assumptions
 
 | Topic | Assumption | If violated |
 |---|---|---|

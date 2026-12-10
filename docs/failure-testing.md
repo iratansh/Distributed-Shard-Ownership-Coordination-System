@@ -1,6 +1,6 @@
 # Failure testing
 
-How the system is tested under faults (ROADMAP M5). Design and alternatives: [ADR-0008](decisions/0008-failure-testing.md).
+How the system is tested under faults. Design and alternatives: [ADR-0008](decisions/0008-failure-testing.md).
 
 ## What runs where
 
@@ -10,16 +10,16 @@ How the system is tested under faults (ROADMAP M5). Design and alternatives: [AD
 | `SnapshotFileTest` (consensus, unit) | in-process | simulated crash after every step of a snapshot write | the newest complete snapshot is always readable |
 | `ConsensusServerIntegrationTest` | Ratis servers in one JVM | stop/restart, lagging follower, a member that fails while applying | convergence, snapshot install, member-failure detection |
 | `NodeProcessIntegrationTest` | `dsoc-node` processes on the host | SIGKILL of random nodes (leaders included) during writes, SIGTERM | identical digests, every acknowledged write readable |
-| `ClientApiIntegrationTest` (node) | `dsoc-node` processes on the host | leader kill, full-cluster restart with snapshots | an identical retried command is never applied twice (M6) |
+| `ClientApiIntegrationTest` (node) | `dsoc-node` processes on the host | leader kill, full-cluster restart with snapshots | an identical retried command is never applied twice |
 | `LeaseIntegrationTest` (consensus) | Ratis servers in one JVM | leader stop during a lease | expiry no earlier than the duration; only the leader times leases; a new leader waits a full duration |
 | `LeaseApiIntegrationTest` (node) | `dsoc-node` processes on the host | SIGKILL of the leader | lease API, tokens, watches; a lease survives a leader crash and is waited out |
-| `LeaseChaosIntegrationTest` | `dsoc-node` processes in Docker containers | the chaos faults below, plus lease holders that pause past their leases | no two holders' validity windows overlap; the fenced resource never accepts a stale token after a newer one (M7) |
+| `LeaseChaosIntegrationTest` | `dsoc-node` processes in Docker containers | the chaos faults below, plus lease holders that pause past their leases | no two holders' validity windows overlap; the fenced resource never accepts a stale token after a newer one |
 | `ShardMapsTest` (consensus, unit) | in-process | random membership changes, stale tokens | rebalancer invariants after every command; convergence to rendezvous placement |
 | `ShardMapIntegrationTest` (consensus) | Ratis servers in one JVM | silent members, unacknowledged handoffs | expiry no earlier than the duration; handoffs time out after the owner's duration |
-| `ShardingIntegrationTest` (node) | `dsoc-node` processes + in-process workers | a worker crash; a worker join | exactly the crashed worker's shards move; unowned time measured and bounded; ≤ `max_concurrent_moves` handoffs; no overlapping ownership (M8) |
+| `ShardingIntegrationTest` (node) | `dsoc-node` processes + in-process workers | a worker crash; a worker join | exactly the crashed worker's shards move; unowned time measured and bounded; ≤ `max_concurrent_moves` handoffs; no overlapping ownership |
 | `MembershipIntegrationTest` (consensus) | Ratis servers in one JVM | membership changes under load, leader removal, full restart | a new member installs a snapshot and converges; the persisted configuration wins |
-| `MembershipProcessIntegrationTest` (node) | `dsoc-node` processes | a fourth node joins under client load; a node is removed | the M9 exit criterion; a removed node exits with status 78 |
-| `ChaosIntegrationTest` | `dsoc-node` processes in Docker containers (3, and 5 in the aggressive scenario) | SIGKILL, SIGSTOP pauses, partitions, delay and loss; aggressive: majority loss, overlapping faults, leader cut off from clients | **linearizability** of the recorded history (through the client API since M6), identical digests, no node died |
+| `MembershipProcessIntegrationTest` (node) | `dsoc-node` processes | a fourth node joins under client load; a node is removed | the new node catches up by installing a snapshot and all replicas' digests match; a removed node exits with status 78 |
+| `ChaosIntegrationTest` | `dsoc-node` processes in Docker containers (3, and 5 in the aggressive scenario) | SIGKILL, SIGSTOP pauses, partitions, delay and loss; aggressive: majority loss, overlapping faults, leader cut off from clients | **linearizability** of the recorded history (recorded through the client API), identical digests, no node died |
 | `LinearizabilityCheckerTest` (chaos, unit) | in-process | — | the checker itself (see below) |
 
 ## Running the chaos tests
@@ -54,7 +54,7 @@ One fault at a time, each healed before the next, with healthy intervals of 0.5�
 
 Clients are never partitioned from nodes in the default schedule. That is deliberate: an isolated leader keeps receiving client requests.
 
-**Aggressive schedule** (`fiveNodesSurviveOverlappingFaultsAndMajorityLoss`, five nodes, ROADMAP M9) adds: killing a majority at once, two node faults at once on different nodes, and cutting the leader off from clients (but not from its peers). The cluster is unavailable while a majority is down; the test requires linearizability and convergence all the same, and a lower rate of progress.
+**Aggressive schedule** (`fiveNodesSurviveOverlappingFaultsAndMajorityLoss`, five nodes) adds: killing a majority at once, two node faults at once on different nodes, and cutting the leader off from clients (but not from its peers). The cluster is unavailable while a majority is down; the test requires linearizability and convergence all the same, and a lower rate of progress.
 
 ## What is checked
 
@@ -92,14 +92,14 @@ Run 4 failed before producing a report, so there was no history to check. Its ca
 
 - Partitions that split clients from a majority (only a single node is cut off from clients); client crashes.
 - Clock faults (rate drift, wall-clock jumps). Leases depend only on monotonic clocks advancing at similar rates (ADR-0010); drift is not injected, so the 2 % margin is untested.
-- Disk faults and power loss. SIGKILL leaves the page cache intact, so `fsync` durability is not exercised by any test (see [consensus.md](consensus.md)). The plan is LazyFS, which drops unsynced writes on demand; Docker here supports the FUSE it needs, but building it was not done (ROADMAP M9).
+- Disk faults and power loss. SIGKILL leaves the page cache intact, so `fsync` durability is not exercised by any test (see [consensus.md](consensus.md)). The plan is LazyFS, which drops unsynced writes on demand; Docker here supports the FUSE it needs, but building it was not done.
 - Client-side faults: the client library itself is not crashed or paused mid-command.
 - Determinism: the seed fixes the fault schedule but not timing, so a failing run cannot be replayed exactly.
 
 ## Findings
 
-- **M5:** the random-crash test assumed one node down at a time, which did not hold where JVMs start slowly (Linux container); fixed in the test.
-- **M6: a follower that stopped catching up.** In 1 of 4 chaos runs through the client API, node 1 never caught up after being isolated twice. The leader (node 3, itself restarted earlier) recorded node 1 as having entries up to 11,113, but node 1's log ended at 11,103. On every heartbeat node 1 replied `INCONSISTENCY` asking for 11,104, and the leader kept its `nextIndex` at 11,114 because Ratis never moves it below the recorded match index + 1. It sent only heartbeats, about every 5 s, for more than a minute until the test ended. Safety held: the history was linearizable and no command was applied twice. But the cluster was silently running on two nodes.
+- **The random-crash test assumed one node down at a time**, which did not hold where JVMs start slowly (Linux container); fixed in the test.
+- **A follower that stopped catching up.** In 1 of 4 chaos runs through the client API, node 1 never caught up after being isolated twice. The leader (node 3, itself restarted earlier) recorded node 1 as having entries up to 11,113, but node 1's log ended at 11,103. On every heartbeat node 1 replied `INCONSISTENCY` asking for 11,104, and the leader kept its `nextIndex` at 11,114 because Ratis never moves it below the recorded match index + 1. It sent only heartbeats, about every 5 s, for more than a minute until the test ended. Safety held: the history was linearizable and no command was applied twice. But the cluster was silently running on two nodes.
   - Likely a Ratis log-appender bug in the family of [RATIS-2523](https://issues.apache.org/jira/browse/RATIS-2523), which is open with no fixed release; Ratis 3.3.1 is the latest release.
   - Not reproduced on purpose: `StuckFollowerProbe` (`-Pchaos.probe=true`) isolated a follower under load 12 times without getting stuck. The failing run also involved a restarted leader and a snapshot taken while catching up.
   - The convergence check fails the chaos test when this happens, and reports the index the node is stuck at.

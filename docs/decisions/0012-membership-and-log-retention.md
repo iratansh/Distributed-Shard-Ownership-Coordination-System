@@ -5,7 +5,7 @@
 
 ## Context
 
-Until M9 the Raft group was fixed when nodes were formatted (ADR-0005). Long-running clusters need to replace failed machines and grow, and their Raft logs must not grow without bound. Two Ratis defaults matter here:
+Until this decision the Raft group was fixed when nodes were formatted (ADR-0005). Long-running clusters need to replace failed machines and grow, and their Raft logs must not grow without bound. Two Ratis defaults matter here:
 
 - Ratis keeps the log until a snapshot covers it, but by default only up to what every follower already has. One follower that is down pins the log forever.
 - Its default segment size is 32 MiB, and the log is deleted in whole segments, so a lightly loaded cluster rarely deletes anything.
@@ -42,5 +42,5 @@ Until M9 the Raft group was fixed when nodes were formatted (ADR-0005). Long-run
 ## Consequences
 
 - In-process tests add a member under load (it installs a snapshot because the leader purged its log), remove the leader, and restart every node after a change (the persisted configuration wins over files listing the old members).
-- A process-level test is the M9 exit criterion: a fourth node joins under load and catches up via a snapshot.
+- A process-level test checks that a fourth node joins under load and catches up via a snapshot.
 - See [docs/operations.md](../operations.md).

@@ -5,7 +5,7 @@
 
 ## Context
 
-AGENTS.md §7 targeted a three-node cluster on AWS EC2. On 2026-12-02 the project owner decided to deploy on Google Cloud Platform instead. The deployment requirements are unchanged:
+The original plan targeted a three-node cluster on AWS EC2. On 2026-12-02 the project owner decided to deploy on Google Cloud Platform instead. The deployment requirements are unchanged:
 
 - one node per machine, on private networking;
 - reproducible provisioning;
@@ -21,7 +21,7 @@ How do the AWS-specific parts of the plan map onto GCP?
 
 1. **AWS EC2 (previous plan).**
 2. **GCP Compute Engine (GCE) VMs.** The direct equivalent of EC2: we deploy and operate the processes ourselves.
-3. **GKE (managed Kubernetes).** Adds a large managed control plane and hides the process and network behaviour we want to observe and break. Ruled out by AGENTS.md §7.
+3. **GKE (managed Kubernetes).** Adds a large managed control plane and hides the process and network behaviour we want to observe and break. Ruled out by the requirements above.
 4. **Cloud Run.** No persistent local disk and instances that come and go. Unsuitable for Raft replicas.
 
 ## Decision
@@ -42,7 +42,7 @@ Option 2: **three GCE VMs**, one node per VM.
 | Cost control | AWS Budgets | A Cloud Billing budget with alert thresholds, created before any VM. Use Free Trial or other credits where available. |
 | Avoided managed services | EKS, MSK, ElastiCache | GKE, Cloud SQL, Memorystore, Pub/Sub, Spanner, Cloud Run. |
 
-Metrics use self-hosted Prometheus and Grafana, as AGENTS.md specifies, not Google Cloud Managed Service for Prometheus.
+Metrics use self-hosted Prometheus and Grafana, as originally planned, not Google Cloud Managed Service for Prometheus.
 
 ## Tradeoffs
 
@@ -53,7 +53,7 @@ Metrics use self-hosted Prometheus and Grafana, as AGENTS.md specifies, not Goog
 
 ## Consequences
 
-- AGENTS.md §2, §3, §7, §9, §11 and §12 and ROADMAP's deployment milestone refer to GCP and GCE.
+- Project documents refer to GCP and GCE.
 - `deployment/aws/` in the planned repository layout becomes `deployment/gcp/`.
 - Failure injection on the real cluster uses `iptables` and `tc` on the VMs themselves. VPC firewall changes take effect too slowly and too coarsely to simulate partitions precisely.
 - Cost figures are recorded in the deployment documentation before provisioning. No figures are given here because prices change.

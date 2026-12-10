@@ -1,6 +1,6 @@
 # Client API
 
-The client protocol and the guarantees of every operation (ROADMAP M6). Design: [ADR-0009](decisions/0009-client-protocol-and-sessions.md). Schema: `protocol/src/main/proto/dsoc/client/v1/client.proto`. Java client: `client` module, `dsoc.client.DsocClient`.
+The client protocol and the guarantees of every operation. Design: [ADR-0009](decisions/0009-client-protocol-and-sessions.md). Schema: `protocol/src/main/proto/dsoc/client/v1/client.proto`. Java client: `client` module, `dsoc.client.DsocClient`.
 
 ## Connecting
 
@@ -10,7 +10,7 @@ Commands (anything that changes state) must reach the leader. A follower answers
 
 ## Operations and guarantees
 
-"Linearizable" means: the operation appears to take effect at a single instant between its request and its response, consistent with every other operation's order (ROADMAP D3, Raft through Ratis).
+"Linearizable" means: the operation appears to take effect at a single instant between its request and its response, consistent with every other operation's order (Raft, through Ratis).
 
 | Operation | Kind | Guarantee | On failure |
 |---|---|---|---|
@@ -47,7 +47,7 @@ See [sharding.md](sharding.md) ([ADR-0011](decisions/0011-sharding.md)). A worke
 
 ### Revisions
 
-A register's revision is the Raft log index of its last write. Revisions are strictly increasing across all registers, leaders and restarts, so a later write always has a higher revision than an earlier one. Leases (M7) will use the same property for fencing tokens.
+A register's revision is the Raft log index of its last write. Revisions are strictly increasing across all registers, leaders and restarts, so a later write always has a higher revision than an earlier one. Fencing tokens use the same property ([lease-design.md](lease-design.md)).
 
 ### Exactly-once, precisely
 

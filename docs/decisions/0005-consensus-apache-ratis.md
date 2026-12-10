@@ -6,7 +6,7 @@
 
 ## Context
 
-The original plan (AGENTS.md §4.2, ADR-0003, ROADMAP M4–M6 and M10) was to implement Raft from scratch: elections, log replication, a write-ahead log, snapshots and membership changes. That is the largest and riskiest piece of remaining work, and none of it is what the system offers its users. The product is the coordination layer: leases, fencing tokens, ownership queries and shard assignment.
+The original plan (ADR-0003) was to implement Raft from scratch: elections, log replication, a write-ahead log, snapshots and membership changes. That is the largest and riskiest piece of remaining work, and none of it is what the system offers its users. The product is the coordination layer: leases, fencing tokens, ownership queries and shard assignment.
 
 On 2026-12-02 the project owner decided to use an existing Raft implementation and concentrate effort on the coordination layer.
 
@@ -53,12 +53,12 @@ These settings are set explicitly and checked at startup:
 | `raft.server.log.unsafe-flush.enabled` | `false` (default) | `true` lets a follower acknowledge entries before they are durable. |
 | `raft.server.log.async-flush.enabled` | `false` (default) | Kept off until its effect on durability has been analysed. |
 | `raft.server.read.option` | `LINEARIZABLE` | The default (`DEFAULT`) reads the leader's state machine directly. A deposed leader could then serve stale ownership, which `GetOwner` must not do. |
-| `raft.server.read.leader.lease.enabled` | `false` (default) | Leader leases depend on bounded clock drift. Off until the clock assumptions (AGENTS.md §5.6) say otherwise. |
+| `raft.server.read.leader.lease.enabled` | `false` (default) | Leader leases depend on bounded clock drift. Off until documented clock assumptions say otherwise. |
 | Election timeouts | Sized for measured GC pauses | A GC pause longer than the election timeout causes needless elections. |
 
 ### Fencing tokens
 
-ROADMAP D4 still holds: a fencing token is the Raft log index of the entry that granted ownership. Ratis also writes its own metadata and configuration entries to the log, so indexes are strictly increasing but not consecutive. Clients must not read anything into the gaps.
+The fencing-token rule still holds: a fencing token is the Raft log index of the entry that granted ownership. Ratis also writes its own metadata and configuration entries to the log, so indexes are strictly increasing but not consecutive. Clients must not read anything into the gaps.
 
 ## Verification so far
 
@@ -68,34 +68,34 @@ On 2026-12-02 a throwaway program, outside the repository, ran Ratis 3.3.1 on JD
 - **Logging:** Ratis logs through SLF4J and needs an SLF4J provider at runtime.
 - **Log indexes:** the 5 writes landed at indexes 1, 3, 5, 7 and 9, with Ratis metadata entries in between.
 
-## Follow-up decisions (2026-12-03, ROADMAP M3)
+## Follow-up decisions (2026-12-03)
 
 - **`sun.misc.Unsafe` warning:** the node launcher and test JVMs pass `--sun-misc-unsafe-memory-access=allow`. This only silences the JDK 25 warning; the removal risk above still stands.
 - **Explicit storage formatting:** a node creates Raft storage only when started with `--format`, and refuses to start on empty storage otherwise. Ratis would silently format, letting a node with a wiped disk rejoin and vote twice in a term.
-- **Election timeouts:** 1–2 s instead of Ratis's 150–300 ms, to tolerate GC pauses and shared-core VMs; to be tuned with measurements (M10).
+- **Election timeouts:** 1–2 s instead of Ratis's 150–300 ms, to tolerate GC pauses and shared-core VMs; to be tuned with measurements.
 - **SLF4J backend:** our own, forwarding into the node's log sink (no logging framework added).
 
 Details are in [docs/consensus.md](../consensus.md).
 
 ## Tradeoffs
 
-- **The project no longer implements Raft.** AGENTS.md's goal of implementing consensus from first principles is withdrawn. The learning and engineering focus moves to integrating Ratis correctly, the coordination state machine, and verifying the whole system under failures. Project documents must say "uses Apache Ratis", never "implements Raft".
+- **The project no longer implements Raft.** The original goal of implementing consensus from first principles is withdrawn. The learning and engineering focus moves to integrating Ratis correctly, the coordination state machine, and verifying the whole system under failures. Project documents must say "uses Apache Ratis", never "implements Raft".
 - **No deterministic simulation of consensus.** Ratis owns its threads, timers and I/O, so the seeded simulator planned in ADR-0003 is not possible. Mitigations:
   - Deterministic unit tests of our state machine, which is a pure function of the log.
   - In-process multi-server tests.
   - Failure injection against real processes, with operation histories checked for linearizability.
   - Ratis's own test suite.
-- **A heavy dependency.** `ratis-thirdparty` bundles (shades) gRPC, Netty, protobuf and Guava. This goes against AGENTS.md's preference for few dependencies. It is accepted because consensus is the one place where a proven implementation is worth more than one written in-house.
+- **A heavy dependency.** `ratis-thirdparty` bundles (shades) gRPC, Netty, protobuf and Guava. This goes against the project's preference for few dependencies. It is accepted because consensus is the one place where a proven implementation is worth more than one written in-house.
 - **Two network stacks in one process.** Peer traffic uses Ratis gRPC (with its own threads and allocation behaviour); client traffic uses our NIO event loop. Latency analysis has to account for both.
 - **Less control over the replication hot path.** Batching, flushing and allocation inside Ratis are tuned through its configuration, not our code. Commit latency is measured, not engineered line by line.
-- **Logging conventions.** Ratis uses static SLF4J loggers internally. AGENTS.md's no-static-logger rule applies to our code only. We supply an SLF4J provider that writes into our log sink, or a minimal stderr provider.
+- **Logging conventions.** Ratis uses static SLF4J loggers internally. The project's no-static-logger rule applies to our code only. We supply an SLF4J provider that writes into our log sink, or a minimal stderr provider.
 - **JDK compatibility risk.** The `sun.misc.Unsafe` memory-access methods are scheduled to stop working in a future JDK. Until `ratis-thirdparty` moves off them, a JVM flag (`--sun-misc-unsafe-memory-access=allow`) may be needed. Each JDK upgrade must be checked against Ratis.
 
 ## Consequences
 
 - **[ADR-0003](0003-raft-core-structure.md) is superseded.** The roadmap's custom Raft milestones (simulated core, WAL, Raft over real processes, InstallSnapshot, membership changes) are replaced by Ratis integration, state-machine and snapshot work, and black-box failure testing.
 - **[ADR-0002](0002-wire-format.md) now covers the client protocol** and any node-to-node messages we add outside Ratis. Raft messages use Ratis's own protobuf/gRPC format.
-- **The M2 networking layer is kept.** It carries the client API instead of Raft traffic.
+- **The NIO networking layer is kept.** It carries the client API instead of Raft traffic.
 - **Membership changes** use Ratis's `setConfiguration`, which implements joint consensus. Our work is the operational flow and the state-machine snapshot that a new node installs.
 - **Durability of the Raft log** comes from Ratis's segmented log. Our durability work covers state-machine snapshots and checking Ratis's flush settings (table above).
 

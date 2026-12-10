@@ -7,7 +7,7 @@
 
 With consensus provided by Apache Ratis ([ADR-0005](0005-consensus-apache-ratis.md)), the deterministic consensus simulator planned in [ADR-0003](0003-raft-core-structure.md) is impossible: Ratis owns its threads, timers and I/O. The remaining way to find timing-dependent bugs, in Ratis's integration, our state machine, or our configuration, is black-box testing: run real node processes, inject faults, record what clients observe, and check the observations against the consistency model.
 
-AGENTS.md §8.3 asks for leader and follower kills, restarts with persisted state, packet delay, dropped connections, partitions and duplicate requests. ROADMAP M5 adds process pauses (standing in for GC pauses) and a linearizability checker.
+The harness must cover leader and follower kills, restarts with persisted state, packet delay, dropped connections, partitions and duplicate requests, plus process pauses (standing in for GC pauses) and a linearizability checker.
 
 ## Problem
 
@@ -68,5 +68,5 @@ AGENTS.md §8.3 asks for leader and follower kills, restarts with persisted stat
 ## Consequences
 
 - `./gradlew check` runs a 30-second chaos run and the negative control when Docker is available (including on CI). Longer runs: `./gradlew :chaos:integrationTest -Pchaos.seconds=N`.
-- The harness is reused by later milestones: client sessions and exactly-once (M6), leases and fencing under pauses and partitions (M7), and shard movement (M8) each extend the workload and model.
+- The harness is reused by later milestones: client sessions and exactly-once, leases and fencing under pauses and partitions, and shard movement each extend the workload and model.
 - See [docs/failure-testing.md](../failure-testing.md) for usage and current coverage.

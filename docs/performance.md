@@ -1,8 +1,8 @@
 # Performance
 
-Methodology and measured results (ROADMAP M10, [ADR-0013](decisions/0013-metrics-and-benchmarks.md)). Every number here was produced by the commands shown, on the machine described; raw results are in [`docs/performance/`](performance/).
+Methodology and measured results ([ADR-0013](decisions/0013-metrics-and-benchmarks.md)). Every number here was produced by the commands shown, on the machine described; raw results are in [`docs/performance/`](performance/).
 
-> **Scope.** All results so far come from **one machine**: an Apple M2 Pro laptop (10 cores, 16 GiB), macOS, JDK 25.0.2 (Temurin), with every node a separate JVM on loopback. They show relative costs and where time goes. They are **not** distributed-cluster performance: there is no network latency between nodes, `fsync` on macOS does not flush the drive cache, and all nodes share the CPU. Cluster results from three GCE VMs are in [GCE cluster](#gce-cluster-m11).
+> **Scope.** The results before the GCE section come from **one machine**: an Apple M2 Pro laptop (10 cores, 16 GiB), macOS, JDK 25.0.2 (Temurin), with every node a separate JVM on loopback. They show relative costs and where time goes. They are **not** distributed-cluster performance: there is no network latency between nodes, `fsync` on macOS does not flush the drive cache, and all nodes share the CPU. Cluster results from three GCE VMs are in [GCE cluster](#gce-cluster).
 
 ## Tools
 
@@ -83,9 +83,9 @@ Linearizable reads go through Ratis's ReadIndex:
 Two findings, both from Ratis's ReadIndex implementation in 3.3.1 (read in its bytecode, `LeaderStateImpl.getReadIndex` and `ReadIndexHeartbeats`):
 
 1. **A read after a write waits about half a second.** The read needs a majority to acknowledge the leader's new commit index. Ratis asks the log appenders for a heartbeat, but in practice the read completes with the next periodic heartbeat, which is sent every half of the minimum election timeout (1 s by default, so 500 ms). Under load, appends flow constantly and reads complete within the normal write latency. Upstream [RATIS-2392](https://mail-archive.com/issues@ratis.apache.org/msg14473.html) proposes sending a heartbeat immediately after a ReadIndex request.
-2. **When the commit index has not moved since the last acknowledged heartbeat, the leader answers without contacting anyone,** which is why read-only workloads take 50 µs. This is also a **correctness limitation**: a leader that has been deposed, but has not yet stepped down, keeps a frozen commit index and can answer reads with values a new leader has since overwritten. It steps down only after hearing from no majority for the maximum election timeout, or longer if its process is paused. Reads are then linearizable only under a timing assumption, like a leader lease, not unconditionally. Writes, leases and fencing tokens are not affected. Recorded as an open item in [ROADMAP.md](../ROADMAP.md) and [consensus.md](consensus.md#commands-and-queries); it is not yet reproduced by a failure test.
+2. **When the commit index has not moved since the last acknowledged heartbeat, the leader answers without contacting anyone,** which is why read-only workloads take 50 µs. This is also a **correctness limitation**: a leader that has been deposed, but has not yet stepped down, keeps a frozen commit index and can answer reads with values a new leader has since overwritten. It steps down only after hearing from no majority for the maximum election timeout, or longer if its process is paused. Reads are then linearizable only under a timing assumption, like a leader lease, not unconditionally. Writes, leases and fencing tokens are not affected. Recorded as a known limitation in [consensus.md](consensus.md#commands-and-queries); it is not yet reproduced by a failure test.
 
-Neither is fixed by configuration: disabling `raft.server.read.leader.heartbeat-check` removes the leadership check altogether, and Ratis's leader lease is clock-dependent (AGENTS.md §4.2). Both stay off.
+Neither is fixed by configuration: disabling `raft.server.read.leader.heartbeat-check` removes the leadership check altogether, and Ratis's leader lease is clock-dependent (it would need documented bounds on clock drift, [lease-design.md](lease-design.md#assumptions)). Both stay off.
 
 ### Garbage collection: G1 and ZGC
 
@@ -129,7 +129,7 @@ for v in 10ms 0ms; do NODE_OPTS=-Ddsoc.ratis.raft.server.log.appender.wait-time.
 
 0 ms is worse in every pair, by 2 to 5× in throughput: without the wait, appenders send smaller batches more often, so there are more round trips and more flushes per entry. **The default stays.** The spread between pairs also shows how noisy this machine is.
 
-## GCE cluster (M11)
+## GCE cluster
 
 Three nodes on Compute Engine, created with Terraform ([deployment.md](deployment.md)) on 2026-12-03 and deleted the same evening:
 
@@ -173,7 +173,7 @@ At one client, throughput is low for the reason found on the laptop: a read that
 - **Flushes are fast on Persistent Disk.** The Raft log's `fsync` took 0.64 to 1.03 ms at the median and 1.2 to 2.5 ms at p99, on all three nodes and both machine types, (Ratis `syncTime`), against about 4 ms on the laptop. Writes at a few clients take 3.5 to 4.3 ms end to end, so commits are no longer flush-bound at low load.
 - **Our code is still a small part.** At 64 clients on e2-standard-2, a write spent 9.3 ms on the node, of which 8.6 ms was waiting for Ratis and 0.008 ms was applying.
 - **e2-small runs out of CPU, and GC pauses become the tail.** On e2-small the leader's stop-the-world pauses reached 239 ms at p99 (243 ms max). They were G1 young and remark pauses on a heap of about 200 MB, which normally take a few milliseconds; the followers peaked at 67 to 72 ms. Their GC threads did not get CPU: e2-small sustains half a vCPU. That matches the cliff at 64 clients (p95 200 ms, throughput falling to 1,573 ops/s) and the 189 ms read p99 at 16 clients. The network is ruled out: TCP retransmitted 0.02 % of the leader's segments.
-- **On e2-standard-2** throughput at 64 clients is 3.6× higher and write p99 is 25.5 ms instead of 221 ms. GC pauses are still long for such a small heap (mean 31 to 35 ms, max 111 to 172 ms), so JVM sizing remains open (ROADMAP M11).
+- **On e2-standard-2** throughput at 64 clients is 3.6× higher and write p99 is 25.5 ms instead of 221 ms. GC pauses are still long for such a small heap (mean 31 to 35 ms, max 111 to 172 ms), so JVM sizing remains open.
 
 ### Leader crash drill
 

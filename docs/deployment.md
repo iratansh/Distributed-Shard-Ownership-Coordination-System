@@ -1,6 +1,6 @@
 # Deployment on Google Compute Engine
 
-How to create, use and delete a dsoc cluster on GCE (ROADMAP M11, [ADR-0006](decisions/0006-deployment-gcp-compute-engine.md), [ADR-0014](decisions/0014-terraform-and-gcp-services.md)). Everything is in `deployment/gcp/`.
+How to create, use and delete a dsoc cluster on GCE ([ADR-0006](decisions/0006-deployment-gcp-compute-engine.md), [ADR-0014](decisions/0014-terraform-and-gcp-services.md)). Everything is in `deployment/gcp/`.
 
 **Status:** deployed once, on 2026-12-03, and deleted the same evening:
 
@@ -9,7 +9,7 @@ How to create, use and delete a dsoc cluster on GCE (ROADMAP M11, [ADR-0006](dec
 - `terraform destroy` removed everything.
 - The steps of `up.sh` were run one at a time, with the load generator added (`-var loadgen=true`); the script itself has not yet been run end to end.
 
-Results are in [performance.md](performance.md#gce-cluster-m11).
+Results are in [performance.md](performance.md#gce-cluster).
 
 ## What gets created
 

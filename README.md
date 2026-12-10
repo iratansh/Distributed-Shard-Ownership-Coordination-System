@@ -3,9 +3,19 @@ Manage ownership of resources across a cluster of machines
 
 Implemented in Java 25 ([ADR-0004](docs/decisions/0004-implementation-language-java.md)). Consensus uses [Apache Ratis](https://ratis.apache.org) ([ADR-0005](docs/decisions/0005-consensus-apache-ratis.md)); the deployment target is a three-node cluster on GCP Compute Engine ([ADR-0006](docs/decisions/0006-deployment-gcp-compute-engine.md)).
 
-Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, a replicated state machine (linearizable registers, crash-safe snapshots), a failure-testing harness (fault injection in Docker, a linearizability checker), a client API with exactly-once sessions, ownership leases with fencing tokens, shard maps that assign shards to application workers, membership changes (`dsoc-admin`), Prometheus metrics and benchmarks (single-machine results in [docs/performance.md](docs/performance.md)) are implemented. a GCE deployment with Terraform, deployed and benchmarked once ([docs/deployment.md](docs/deployment.md)); see [ROADMAP.md](ROADMAP.md).
+Status: build, configuration, logging, the NIO networking layer, a node runtime that forms a Ratis group, a replicated state machine (linearizable registers, crash-safe snapshots), a failure-testing harness (fault injection in Docker, a linearizability checker), a client API with exactly-once sessions, ownership leases with fencing tokens, shard maps that assign shards to application workers, membership changes (`dsoc-admin`), and Prometheus metrics and benchmarks are implemented. A three-node cluster has been deployed on GCP Compute Engine with Terraform and benchmarked there ([docs/deployment.md](docs/deployment.md); results in [docs/performance.md](docs/performance.md)).
 
 **Known limitation:** reads (`Read`, `GetOwner`) can be stale for a short window after a leader is deposed, because of a short-cut in Ratis's ReadIndex; writes, leases and fencing tokens are unaffected. See [docs/consensus.md](docs/consensus.md#commands-and-queries).
+
+**Not done yet:**
+
+- A fix and a failure test for the ReadIndex short-cut above.
+- Power-loss durability testing. SIGKILL tests do not exercise `fsync` ([docs/failure-testing.md](docs/failure-testing.md)).
+- Handling a follower that stops catching up: seen once in the chaos runs, probably a Ratis bug ([docs/failure-testing.md](docs/failure-testing.md#findings)).
+- Lease tests with injected clock drift, and shard maps under node faults in the chaos harness.
+- JVM sizing and Ratis tuning on the cloud VMs, each with before/after measurements.
+- Partition drills and lease and fencing checks against the cloud cluster.
+- Prometheus/Grafana dashboards and log access for the cloud cluster.
 
 ## Development
 
@@ -68,4 +78,4 @@ tools/build/install/dsoc-echo/bin/dsoc-echo server 127.0.0.1:9000 &
 tools/build/install/dsoc-echo/bin/dsoc-echo client 127.0.0.1:9000 1000 512
 ```
 
-Architecture decisions are recorded in [docs/decisions/](docs/decisions/). The milestone plan is in [ROADMAP.md](ROADMAP.md).
+Architecture decisions are recorded in [docs/decisions/](docs/decisions/).

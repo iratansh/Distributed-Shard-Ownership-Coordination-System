@@ -7,7 +7,7 @@
 
 ## Context
 
-The consensus engine has to follow Raft's safety rules exactly (AGENTS.md §4.2). The worst Raft bugs depend on timing: a message delayed past an election, a crash between persisting and replying, a partition healing at the wrong moment. Real multi-process tests reach these interleavings only by luck, and when they fail they usually can't be reproduced.
+The consensus engine has to follow Raft's safety rules exactly. The worst Raft bugs depend on timing: a message delayed past an election, a crash between persisting and replying, a partition healing at the wrong moment. Real multi-process tests reach these interleavings only by luck, and when they fail they usually can't be reproduced.
 
 ## Problem
 
@@ -39,13 +39,13 @@ Option 3. The Raft core:
 
 ## Tradeoffs
 
-- The driver carries real responsibility: persistence ordering, batching, and turning time into ticks. A bug there can break safety even when the core is correct, so the driver gets its own tests (ROADMAP M5/M6).
+- The driver carries real responsibility: persistence ordering, batching, and turning time into ticks. A bug there can break safety even when the core is correct, so the driver gets its own tests.
 - It's more upfront structure than option 1.
-- Logical ticks hide real-time effects such as garbage-collection pauses and clock jumps. Those are covered separately by real-process failure tests (ROADMAP M6) and by the lease design (ROADMAP M8).
+- Logical ticks hide real-time effects such as garbage-collection pauses and clock jumps. Those are covered separately by real-process failure tests and by the lease design.
 
 ## Consequences
 
-- A deterministic simulator (ROADMAP M4) can run many cluster instances in one process, with virtual time, seeded message drops, delays, duplicates and reordering, partitions, and crashes at any point between batches. Any failing seed can be replayed exactly.
+- A deterministic simulator can run many cluster instances in one process, with virtual time, seeded message drops, delays, duplicates and reordering, partitions, and crashes at any point between batches. Any failing seed can be replayed exactly.
 - Invariant checks (election safety, log matching, leader completeness, state machine safety) run after every simulation step.
 - The same core runs unchanged in production. Only the driver differs.
 - Batching (persisting many entries with one fsync, sending many messages per flush) falls out of the batch model naturally and can be tuned in the driver without touching protocol logic.

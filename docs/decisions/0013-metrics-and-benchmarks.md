@@ -5,7 +5,7 @@
 
 ## Context
 
-ROADMAP M10 and AGENTS.md §6 ask for Prometheus metrics (including Ratis's), latency distributions (p50 to p99.9), consensus and local latency measured separately, microbenchmarks, and documented, reproducible results. AGENTS.md §3 asks to avoid unnecessary dependencies, and §6.4 never to fabricate or overstate numbers.
+The system needs Prometheus metrics (including Ratis's), latency distributions (p50 to p99.9), consensus and local latency measured separately, microbenchmarks, and documented, reproducible results, without unnecessary dependencies and without fabricated or overstated numbers.
 
 ## Problem
 
@@ -18,7 +18,7 @@ ROADMAP M10 and AGENTS.md §6 ask for Prometheus metrics (including Ratis's), la
 - **Prometheus Java client or Micrometer.** Mature, but a dependency (and, for Micrometer, an abstraction layer) for what is a few hundred lines: counters, gauges, fixed-bucket histograms and a text format.
 - **Ratis's Dropwizard registries for everything.** Already present, but they are Ratis's, global per JVM, and expose sliding-window timers rather than cumulative histograms.
 - **Server-side histograms for percentiles.** Bucketed: p99.9 would be interpolated between bucket bounds.
-- **Open-loop load (fixed arrival rate).** Avoids coordinated omission, but needs an asynchronous client; the M6 client is blocking.
+- **Open-loop load (fixed arrival rate).** Avoids coordinated omission, but needs an asynchronous client; the client library is blocking (ADR-0009).
 
 ## Decision
 
@@ -34,10 +34,10 @@ ROADMAP M10 and AGENTS.md §6 ask for Prometheus metrics (including Ratis's), la
 - **Coordinated omission.** Closed-loop latencies are latencies at a given concurrency; under overload they understate what an open-loop client would see.
 - **Histogram resolution on the node.** Server-side percentiles come from buckets; the exact percentiles come from the load generator.
 - **Our own metrics code** must be tested and maintained; it is small, and has tests for the format and the server.
-- **Single-machine numbers.** Until the GCP deployment (M11), measurements come from one machine with every node on loopback: they show relative costs and bottlenecks, not cluster performance, and are labelled that way.
+- **Single-machine numbers.** Until the GCP deployment, measurements come from one machine with every node on loopback: they show relative costs and bottlenecks, not cluster performance, and are labelled that way.
 
 ## Consequences
 
 - `docs/performance.md` holds the methodology, the commands, and every result with its environment.
-- Optimizations (M10 onwards) must be justified by a before/after measurement with these tools.
-- The first measurements found that latency is dominated by Raft log flushes inside Ratis, and found a stale-read short-cut in Ratis's ReadIndex. Both are recorded in `docs/performance.md`; the second is also in `docs/consensus.md` and ROADMAP.md.
+- Optimizations must be justified by a before/after measurement with these tools.
+- The first measurements found that latency is dominated by Raft log flushes inside Ratis, and found a stale-read short-cut in Ratis's ReadIndex. Both are recorded in `docs/performance.md`; the second is also in `docs/consensus.md`.

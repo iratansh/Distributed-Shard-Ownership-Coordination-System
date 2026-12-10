@@ -1,6 +1,6 @@
 # Operations
 
-Running a cluster over time: adding and removing nodes, log retention, and what a node's exit status means (ROADMAP M9). Decision record: [ADR-0012](decisions/0012-membership-and-log-retention.md).
+Running a cluster over time: adding and removing nodes, log retention, and what a node's exit status means. Decision record: [ADR-0012](decisions/0012-membership-and-log-retention.md).
 
 ## Adding and removing nodes
 

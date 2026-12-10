@@ -1,6 +1,6 @@
 # Consensus and the replicated state machine
 
-Status: **partially implemented** (ROADMAP M3–M9). Each `dsoc-node` runs a member of the cluster's Raft group using [Apache Ratis](https://ratis.apache.org) 3.3.1 ([ADR-0005](decisions/0005-consensus-apache-ratis.md)). The project does not implement Raft itself.
+Status: **partially implemented**. Each `dsoc-node` runs a member of the cluster's Raft group using [Apache Ratis](https://ratis.apache.org) 3.3.1 ([ADR-0005](decisions/0005-consensus-apache-ratis.md)). The project does not implement Raft itself.
 
 The replicated state machine holds linearizable **registers**, client **sessions** (ADR-0009), ownership **leases** with fencing tokens (ADR-0010) and **shard maps** (ADR-0011), with durable, checksummed snapshots ([ADR-0007](decisions/0007-replicated-state-machine.md)).
 
@@ -29,7 +29,7 @@ Ratis closes this node's group member, but not the server or the JVM, when it hi
 
 `ConsensusServer` runs a watchdog thread that checks the member's lifecycle every 500 ms. If the member is closing, closed or failed without `close()` having been called, `stoppedUnexpectedly()` completes. `dsoc-node` then logs the reason, shuts down, and exits with status **70**, so that a supervisor (systemd, Docker's restart policy) restarts it and Ratis recovers the member from storage. A requested shutdown (SIGTERM) still exits with 143.
 
-A failed **snapshot** does not stop the member: Ratis logs `Failed to take snapshot` and tries again after every applied entry. The member keeps working, but its log cannot be purged until a snapshot succeeds, so disk usage grows. Nothing alerts on this yet (metrics, M10).
+A failed **snapshot** does not stop the member: Ratis logs `Failed to take snapshot` and tries again after every applied entry. The member keeps working, but its log cannot be purged until a snapshot succeeds, so disk usage grows. Nothing alerts on this yet.
 
 ## Identities and addresses
 
@@ -45,8 +45,8 @@ A failed **snapshot** does not stop the member: Ratis logs `Failed to take snaps
 | `RegisterCompareAndSet(key, expected_revision, value)` | command | `RegisterWritten{revision}`, or `Rejection{REVISION_MISMATCH, current_revision}`. `expected_revision = 0` means "must not exist". |
 | `RegisterRead(key)` | query | `RegisterValue{found, value, revision}` |
 | `StateDigest` | query | SHA-256 of the canonical state, register and session counts, last command index |
-| `OpenSession(timeout_ms)` | command | `SessionOpened{session_id}`; the ID is the command's log index (M6) |
-| `AcquireLease`, `RenewLease`, `ReleaseLease`, `ExpireLease` | command | `Lease{token, renewed_at, …}`, `LeaseEnded{ended}`, or `LEASE_HELD` / `LEASE_NOT_HELD` (M7) |
+| `OpenSession(timeout_ms)` | command | `SessionOpened{session_id}`; the ID is the command's log index |
+| `AcquireLease`, `RenewLease`, `ReleaseLease`, `ExpireLease` | command | `Lease{token, renewed_at, …}`, `LeaseEnded{ended}`, or `LEASE_HELD` / `LEASE_NOT_HELD` |
 | `GetOwner(resource)` | query | `Owner{held, lease}` |
 | `KeepAlive`, `CloseSession` | command, in a session | `SessionAck` |
 
@@ -54,7 +54,7 @@ Any register command may carry a session reference `(session_id, sequence)`, and
 
 - **Revisions.** A register's revision is the Raft log index of its last write, so revisions strictly increase across registers, leaders and restarts. Ratis writes its own entries too, so revisions are not consecutive.
 - **Consistency.** Commands are linearizable: each is applied once it is committed, at its log position. Queries sent through Ratis's read-only path are linearizable too, because Ratis performs a ReadIndex round with `raft.server.read.option = LINEARIZABLE`. Stale reads from a chosen replica (`sendStaleRead`) are not linearizable and are used only by tests and diagnostics.
-- **Known limitation: ReadIndex short-cut (found in M10, not yet fixed).** In Ratis 3.3.1 a leader confirms its leadership for a read by a heartbeat round, *unless* its commit index is no higher than one a majority has already acknowledged; then it answers at once (`ReadIndexHeartbeats.addAppendEntriesListener`). A leader that has been deposed but has not yet noticed (it steps down after hearing from no majority for the maximum election timeout, longer if it is paused) keeps a frozen commit index, so it can answer reads with values a new leader has since overwritten. Reads are therefore linearizable only under a timing assumption, as with a leader lease, not unconditionally. Writes, leases and fencing tokens are unaffected: they go through the log. The fix is open; see [performance.md](performance.md#reads).
+- **Known limitation: ReadIndex short-cut (found while benchmarking, not yet fixed).** In Ratis 3.3.1 a leader confirms its leadership for a read by a heartbeat round, *unless* its commit index is no higher than one a majority has already acknowledged; then it answers at once (`ReadIndexHeartbeats.addAppendEntriesListener`). A leader that has been deposed but has not yet noticed (it steps down after hearing from no majority for the maximum election timeout, longer if it is paused) keeps a frozen commit index, so it can answer reads with values a new leader has since overwritten. Reads are therefore linearizable only under a timing assumption, as with a leader lease, not unconditionally. Writes, leases and fencing tokens are unaffected: they go through the log. The fix is open; see [performance.md](performance.md#reads).
 - **Rejections are results.** Malformed commands, invalid arguments (empty key, key over 256 bytes, value over 64 KiB) and failed compare-and-set preconditions return a `Rejection`, identically on every replica. They still consume their log index.
 - **Duplicates.** Commands in a client session are applied at most once per `(session_id, sequence)`, across leader changes, snapshots and restarts (next section). Commands without a session (used only by tests through Ratis's client) are deduplicated only by Ratis's in-memory retry cache.
 
@@ -94,7 +94,7 @@ The log is purged up to the latest snapshot, keeping `snapshot_threshold` entrie
 
 ## Membership and failure suspicion
 
-`ConsensusServer.status()` (and the client API's `GetClusterStatus`) reports this member's role, term, leader and applied index, and how long ago it last heard from each peer: every follower on the leader, the leader on a follower. These numbers are suspicion, not failure (ROADMAP D5); nothing in the replicated state depends on them.
+`ConsensusServer.status()` (and the client API's `GetClusterStatus`) reports this member's role, term, leader and applied index, and how long ago it last heard from each peer: every follower on the leader, the leader on a follower. These numbers are suspicion, not failure; nothing in the replicated state depends on them.
 
 ## Snapshots
 
@@ -132,7 +132,7 @@ Raft is only safe if every member remembers its term, vote and log across restar
 | no | no | Refuses to start: `no Raft storage at …`. |
 | yes | yes | Refuses to start: `refusing to format: Raft storage already exists …`. |
 
-A node that has lost its storage must not be restarted with `--format` into an existing cluster. Replacing it is a membership change (ROADMAP M9).
+A node that has lost its storage must not be restarted with `--format` into an existing cluster. Replacing it is a membership change ([operations.md](operations.md)).
 
 ## Safety-relevant settings
 
@@ -144,9 +144,9 @@ Set explicitly in `RatisProperties.forNode` and checked by `RatisProperties.requ
 | `raft.server.log.async-flush.enabled` | `false` |
 | `raft.server.read.option` | `LINEARIZABLE` |
 | `raft.server.read.leader.lease.enabled` | `false` |
-| `raft.server.read.leader.heartbeat-check.enabled` | `true` (Ratis's default; pinned in M10 because node overrides could otherwise turn it off) |
+| `raft.server.read.leader.heartbeat-check.enabled` | `true` (Ratis's default; pinned because node overrides could otherwise turn it off) |
 
-**Election timeouts** are 1–2 s (`ConsensusOptions.DEFAULTS`), longer than Ratis's 150–300 ms defaults, so GC pauses and throttled shared-core VMs do not cause needless elections. The cost is slower failover: a crashed leader is replaced after roughly 1–2 s plus an election round. M10 measured stop-the-world pauses of at most 14 ms with G1 and under 1 ms with ZGC on one machine ([performance.md](performance.md#garbage-collection-g1-and-zgc)), well inside 1 s, so the timeouts stay until they are measured on GCE.
+**Election timeouts** are 1–2 s (`ConsensusOptions.DEFAULTS`), longer than Ratis's 150–300 ms defaults, so GC pauses and throttled shared-core VMs do not cause needless elections. The cost is slower failover: a crashed leader is replaced after roughly 1–2 s plus an election round. Local benchmarks measured stop-the-world pauses of at most 14 ms with G1 and under 1 ms with ZGC on one machine ([performance.md](performance.md#garbage-collection-g1-and-zgc)), well inside 1 s, so the timeouts stay until they are measured on GCE.
 
 ## Threading
 
@@ -199,17 +199,17 @@ Ratis's bundled copy of Netty calls `sun.misc.Unsafe` memory-access methods, whi
 - SIGTERM shutdown.
 - The format guard.
 
-All suites passed 5 consecutive runs on macOS (JDK 25), and on Linux (Ubuntu 24.04 container, Temurin 25; see ROADMAP M5 for the runs). SIGKILL leaves the kernel's page cache intact, so none of these tests exercise `fsync` itself; power-loss testing is not done yet.
+All suites passed 5 consecutive runs on macOS (JDK 25), and on Linux (Ubuntu 24.04 container, Temurin 25). SIGKILL leaves the kernel's page cache intact, so none of these tests exercise `fsync` itself; power-loss testing is not done yet.
 
 **Network faults, pauses and linearizability** are tested by the chaos tests in the `chaos` module: see [failure-testing.md](failure-testing.md).
 
 ## Limitations and known gaps
 
 - **Exactly-once needs a session.** Commands sent without a session (only tests do this, through Ratis's client) rely on Ratis's retry cache, which a restart loses.
-- **A follower that stopped catching up** was seen once in the M6 chaos runs: after two isolations, the leader's record of the follower's log ran ahead of the follower's actual log, and the leader kept sending heartbeats the follower rejected (`INCONSISTENCY`), indefinitely. The cluster stayed available on the other two nodes and every history was linearizable, but one more failure would have stopped progress. It looks like a Ratis log-appender bug in the same family as [RATIS-2523](https://issues.apache.org/jira/browse/RATIS-2523) (open, no fixed release). Not reproduced on purpose yet; see [failure-testing.md](failure-testing.md).
+- **A follower that stopped catching up** was seen once in the chaos runs: after two isolations, the leader's record of the follower's log ran ahead of the follower's actual log, and the leader kept sending heartbeats the follower rejected (`INCONSISTENCY`), indefinitely. The cluster stayed available on the other two nodes and every history was linearizable, but one more failure would have stopped progress. It looks like a Ratis log-appender bug in the same family as [RATIS-2523](https://issues.apache.org/jira/browse/RATIS-2523) (open, no fixed release). Not reproduced on purpose yet; see [failure-testing.md](failure-testing.md).
 - **Leases outlive their duration after a leader change** by up to one more duration (the new leader waits them out).
 - **Rolling upgrades are unsupported.** A command kind unknown to an older replica is rejected there and accepted on newer ones, so mixed versions would diverge. New kinds need a committed cluster-version gate first (ADR-0007).
-- **Recovery from a dead member needs a supervisor.** The node exits with status 70 when its member stops on its own (see [Member failure](#member-failure)), but nothing restarts it until deployment adds a supervisor (M11).
+- **Recovery from a dead member needs a supervisor.** The node exits with status 70 when its member stops on its own (see [Member failure](#member-failure)). On GCE the systemd unit restarts it ([deployment.md](deployment.md)); elsewhere nothing does.
 - **A failing snapshot is only logged.** The member keeps running but its log is not purged; no alert yet.
 - **Snapshot cost.** A snapshot serializes the whole state in memory and pauses applies while the state is captured. Fine for current sizes; not measured.
 - **Durability of installed snapshots** depends on Ratis's follower-side file handling, which does not `fsync` the way our writer does. Not verified.

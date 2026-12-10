@@ -14,14 +14,14 @@ Two formats are fixed by these decisions: the log-entry payload and the snapshot
 1. How are commands, results and state encoded?
 2. How is determinism guaranteed and tested?
 3. How are snapshots written, found and loaded safely?
-4. What do the first commands do, before leases exist (ROADMAP M7)?
+4. What do the first commands do, before leases exist?
 
 ## Considered alternatives
 
 - **State machine logic inside the Ratis subclass.** Fewer classes, but determinism could then only be tested through Ratis, with real threads and timing.
 - **Ratis's `MD5FileUtil` / `AtomicFileOutputStream` for snapshot files.** Less code, but they do not `fsync`. A lost `.md5` marker after a crash makes Ratis fall back to an older snapshot whose following log entries may already be purged.
 - **Rejecting bad commands by failing the apply future.** Ratis logs every failed apply as an error on every replica, and a failure is not a well-defined result type.
-- **Starting with lease commands.** Lease semantics (time, expiry, fencing) are M7's design work; doing them now would mix two milestones.
+- **Starting with lease commands.** Lease semantics (time, expiry, fencing) need their own design (ADR-0010); doing them now would mix two pieces of work.
 
 ## Decision
 
@@ -34,15 +34,15 @@ Two formats are fixed by these decisions: the log-entry payload and the snapshot
 ### Determinism
 
 - `CoordinationState` (in `dsoc.consensus.state`) is a pure class with no clocks, randomness, I/O, threads or Ratis types. `apply(index, command)` depends only on the previous state and its arguments.
-- Time-dependent commands (leases, M7) will carry leader-stamped time inside the command; replicas never read their own clocks.
+- Time-dependent commands (leases) will carry leader-stamped time inside the command; replicas never read their own clocks.
 - **Rejections are results.** Malformed commands, invalid arguments and failed compare-and-set preconditions return a `Rejection` inside a successful `CommandResult`. Rejected commands still consume their log index. The only exception is a non-increasing index, which means the caller is replaying the log wrongly.
 - `CoordinationStateMachine` adapts the state to Ratis. A read/write lock lets queries on Ratis threads see a consistent state, and the applied index is updated under the same lock as the state.
 
 ### First commands: registers
 
 - `RegisterWrite(key, value)`, `RegisterCompareAndSet(key, expected_revision, value)`, and the queries `RegisterRead(key)` and `StateDigest`.
-- A register's revision is the log index of its last write, so revisions are strictly increasing across all registers, leaders and restarts. This is the property fencing tokens use (ROADMAP D4).
-- Registers give the failure-testing harness (M5) linearizable operations to check. Lease commands join the same envelope in M7.
+- A register's revision is the log index of its last write, so revisions are strictly increasing across all registers, leaders and restarts. This is the property fencing tokens use (ADR-0010).
+- Registers give the failure-testing harness linearizable operations to check. Lease commands join the same envelope later (ADR-0010).
 - Limits: keys are 1–256 bytes of UTF-8; values are at most 64 KiB.
 
 ### Snapshots
@@ -64,7 +64,7 @@ Two formats are fixed by these decisions: the log-entry payload and the snapshot
 - **Rolling upgrades.** A command kind added in a newer version is `MALFORMED` to older replicas, so replicas running different versions would diverge. New command kinds must be gated behind a committed cluster-version command before mixed-version clusters are supported. That is not built yet.
 - **Snapshot cost.** A snapshot serializes the whole state in memory and blocks applies while it is captured (under the read lock, on Ratis's apply thread). This is fine for the expected state sizes; large states would need incremental or streaming snapshots.
 - **Digest cost.** A `StateDigest` query is O(state size). It is a diagnostic, not a hot-path query.
-- **Lock overhead.** The read/write lock costs every apply and query, and has not been measured (M10). The single-writer alternative is an immutable state published to readers.
+- **Lock overhead.** The read/write lock costs every apply and query, and has not been measured. The single-writer alternative is an immutable state published to readers.
 - **Durability of installed snapshots.** Ratis's follower-side installation writes and renames files without the `fsync` discipline above. This has not been verified.
 
 ## Consequences
@@ -72,4 +72,4 @@ Two formats are fixed by these decisions: the log-entry payload and the snapshot
 - Determinism is unit-tested directly. Hundreds of seeded random command logs are checked against an independent model, for identical results and bytes across replays, and for equivalence of snapshot plus remaining log with a full replay.
 - A crash at every step of a snapshot write is simulated and checked against Ratis's own snapshot selection.
 - Multi-process tests SIGKILL random nodes during writes, with frequent snapshots. Afterwards every replica must have an identical digest and every acknowledged write must be readable.
-- The `node` and test code use `CoordinationMessages` to build commands until the client API exists (M6).
+- The `node` and test code use `CoordinationMessages` to build commands until the client API exists (ADR-0009).

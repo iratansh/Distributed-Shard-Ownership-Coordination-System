@@ -5,7 +5,7 @@
 
 ## Context
 
-AGENTS.md §4.6 asks the cluster to assign logical shards to available workers: a configurable shard count, deterministic placement, membership awareness, minimal unnecessary movement, controlled rebalancing with explicit ownership transitions, and recovery after failures. Membership changes must not trigger unrestricted redistribution, and failure suspicion must not directly change safety-critical state (ROADMAP D5).
+The cluster has to assign logical shards to available workers, with a configurable shard count, deterministic placement, membership awareness, minimal unnecessary movement, controlled rebalancing with explicit ownership transitions, and recovery after failures. Membership changes must not trigger unrestricted redistribution, and failure suspicion must not directly change safety-critical state.
 
 The owners are **application workers** that use the cluster, not the cluster's own nodes (decided with the project owner, 2026-12-03). Leases (ADR-0010) and sessions (ADR-0009) already exist.
 

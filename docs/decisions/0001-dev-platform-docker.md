@@ -3,7 +3,7 @@
 - **Status:** Amended by [ADR-0004](0004-implementation-language-java.md)
 - **Date:** 2026-11-28
 
-> **Amendment (2026-12-01):** After the switch to Java (ADR-0004), builds and tests run natively with `./gradlew` on macOS and Linux, and CI builds natively on an Ubuntu runner. The Docker image is kept, now based on `eclipse-temurin:25-jdk`, for running the build on Linux and for failure injection (`iptables` / `tc netem`, ROADMAP M6), which still needs Linux. The C++-specific reasoning below (epoll, sanitizer toolchains, CMake build volumes) is historical.
+> **Amendment (2026-12-01):** After the switch to Java (ADR-0004), builds and tests run natively with `./gradlew` on macOS and Linux, and CI builds natively on an Ubuntu runner. The Docker image is kept, now based on `eclipse-temurin:25-jdk`, for running the build on Linux and for failure injection (`iptables` / `tc netem`), which still needs Linux. The C++-specific reasoning below (epoll, sanitizer toolchains, CMake build volumes) is historical.
 >
 > **Amendment (2026-12-02):** Deployment moved from AWS EC2 to GCP Compute Engine ([ADR-0006](0006-deployment-gcp-compute-engine.md)). Mentions of EC2 below read as "the deployment VMs" (GCE e2 machines are x86-64).
 
@@ -11,8 +11,8 @@
 
 The system targets Linux. Two parts of the design depend on Linux-only features:
 
-- The networking layer is built on `epoll` (AGENTS.md §4.7).
-- Failure injection uses `iptables` and `tc netem` to simulate partitions, delay and packet loss (AGENTS.md §8.3).
+- The networking layer is built on `epoll`.
+- Failure injection uses `iptables` and `tc netem` to simulate partitions, delay and packet loss.
 
 The primary development machine runs macOS, which has neither. The sanitizer toolchain (ASan, UBSan, TSan) also behaves differently on macOS than on Linux.
 
@@ -44,5 +44,5 @@ All builds and tests run inside the image defined in `deployment/docker/dev.Dock
 ## Consequences
 
 - CI uses the same image, so CI and local runs match.
-- Failure-injection tests need `--cap-add=NET_ADMIN`. They will be added in the multi-process harness (ROADMAP M6), not in the default `scripts/dev` invocation.
+- Failure-injection tests need `--cap-add=NET_ADMIN`. They will be added in the multi-process harness, not in the default `scripts/dev` invocation.
 - The base image is pinned by tag (`ubuntu:24.04`). Pinning by digest can come later if reproducibility problems show up.

@@ -7,7 +7,7 @@
 
 ## Context
 
-Nodes talk to each other over persistent TCP connections, and clients talk to nodes the same way. TCP is a byte stream, so messages need explicit framing. AGENTS.md asks for "a well-defined binary protocol with explicit message types and versioning" and names Protocol Buffers for serialization. It also asks to avoid unnecessary copying on hot paths.
+Nodes talk to each other over persistent TCP connections, and clients talk to nodes the same way. TCP is a byte stream, so messages need explicit framing. The project calls for a well-defined binary protocol with explicit message types and versioning, Protocol Buffers for serialization, and no unnecessary copying on hot paths.
 
 ## Problem
 
@@ -37,16 +37,16 @@ offset  size  field
 - All header integers are **little-endian**. They are encoded and decoded explicitly at fixed offsets (in Java, little-endian `VarHandle` views over a byte array), never by relying on in-memory struct layout.
 - The decoder rejects frames with a bad magic, an unsupported version or a non-zero reserved field, and closes the connection.
 - A configurable **maximum frame size** (default 16 MiB) is checked before any payload is buffered. Large transfers (such as snapshots) are split into chunks at the protocol level.
-- The connection handshake (ROADMAP M3) exchanges supported protocol versions. A node only sends versions its peer has announced.
+- The connection handshake exchanges supported protocol versions. A node only sends versions its peer has announced.
 - Replicated client commands are carried as opaque `bytes` inside Raft log entries. Leaders and followers move them through the log without decoding and re-encoding them.
 
 ## Tradeoffs
 
-- There is no per-frame checksum in version 1. We rely on TCP's checksum and on protobuf parsing failing on garbage. TCP's 16-bit checksum is weak, so this is a known gap. The `reserved` field leaves room to add CRC32C later without changing the header size. Data written to disk (the WAL) **is** checksummed (ROADMAP M5).
+- There is no per-frame checksum in version 1. We rely on TCP's checksum and on protobuf parsing failing on garbage. TCP's 16-bit checksum is weak, so this is a known gap. The `reserved` field leaves room to add CRC32C later without changing the header size. Data written to disk (the WAL) **is** checksummed.
 - Protobuf decoding allocates objects, which in Java means GC work. If profiling shows this matters, a hand-rolled encoding for the hottest messages (AppendEntries) can be evaluated then, with benchmarks.
 - A fixed 16-byte header costs 16 bytes per message, which is negligible next to Raft payloads.
 
 ## Consequences
 
-- The framing code (header encode/decode, size limits, partial-read handling) is independent of protobuf and can be fuzz-tested on its own (ROADMAP M2).
+- The framing code (header encode/decode, size limits, partial-read handling) is independent of protobuf and can be fuzz-tested on its own.
 - Adding a message type means adding a protobuf message and an enum value. Changing the header layout needs a new protocol version.

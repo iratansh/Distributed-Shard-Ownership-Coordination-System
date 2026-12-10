@@ -11,7 +11,7 @@ dsoc-node --config /etc/dsoc/node.conf --format   # first start of a brand-new n
 
 (`./gradlew :node:installDist` produces the `dsoc-node` launcher under `node/build/install/dsoc-node/bin/`.)
 
-If the file has problems, the node logs every one of them (with line numbers) and exits with status 1. Configuration is static: changes take effect only after a restart. Changing cluster membership at runtime will go through Ratis's `setConfiguration` (ROADMAP M9), not through this file.
+If the file has problems, the node logs every one of them (with line numbers) and exits with status 1. Configuration is static: changes take effect only after a restart. Cluster membership changes at runtime go through Ratis's `setConfiguration` (`dsoc-admin`, see [operations.md](operations.md)), not through this file.
 
 ## Format
 
@@ -35,7 +35,7 @@ member = 3@node3:7001
 | Key | Required | Description |
 |-----|----------|-------------|
 | `node_id` | yes | This node's ID, a positive integer up to 2^63 − 1 (0 is reserved). It must match one `member` entry. |
-| `cluster_id` | yes | Cluster name, 1–64 characters of `[A-Za-z0-9._-]`. The Ratis group ID is derived from it, so nodes with different cluster IDs cannot join each other's group (ROADMAP M3). Clients must present it in the client handshake ([docs/client-api.md](client-api.md)). |
+| `cluster_id` | yes | Cluster name, 1–64 characters of `[A-Za-z0-9._-]`. The Ratis group ID is derived from it, so nodes with different cluster IDs cannot join each other's group. Clients must present it in the client handshake ([docs/client-api.md](client-api.md)). |
 | `peer_listen` | yes | Local address to bind for node-to-node (Ratis) traffic. |
 | `client_listen` | yes | Local address to bind for the client protocol ([docs/client-api.md](client-api.md)). Must differ from `peer_listen`. Clients need every node's client address, since followers redirect commands to the leader by node ID. |
 | `data_dir` | yes | Directory for persistent state: the Ratis log and metadata under `ratis/<group-uuid>/`, and state-machine snapshots under `ratis/<group-uuid>/sm/`. Must survive restarts. |

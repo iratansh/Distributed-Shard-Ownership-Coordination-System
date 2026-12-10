@@ -5,9 +5,9 @@
 
 ## Context
 
-Until M6, the replicated registers were only reachable through Ratis's own client, and duplicate suppression relied on Ratis's retry cache. That cache is in memory: it is lost when a server restarts and entries expire after a minute, so a client that retries a write across a restart can apply it twice (documented as a known gap in M4 and M5).
+Before this decision, the replicated registers were only reachable through Ratis's own client, and duplicate suppression relied on Ratis's retry cache. That cache is in memory: it is lost when a server restarts and entries expire after a minute, so a client that retries a write across a restart can apply it twice (documented as a known gap).
 
-AGENTS.md asks for a client API over our own networking layer (§4.7), clearly defined idempotency for retried operations (§5.3), and leader changes that never compromise committed state (§4.2). ROADMAP M6 adds not-leader responses with a leader hint and a `(client_id, sequence_number)` table in the replicated state machine.
+The system needs a client API over our own networking layer, clearly defined idempotency for retried operations, and leader changes that never compromise committed state. The plan also called for not-leader responses with a leader hint and a `(client_id, sequence_number)` table in the replicated state machine.
 
 ## Problem
 
@@ -36,8 +36,8 @@ AGENTS.md asks for a client API over our own networking layer (§4.7), clearly d
 
 **Client library**
 
-- **Asynchronous client on the M2 event loop.** Pipelining, but more machinery; a session can have only one outstanding command anyway.
-- **Blocking client, one operation at a time.** Chosen for M6; concurrency comes from several clients.
+- **Asynchronous client on the NIO event loop.** Pipelining, but more machinery; a session can have only one outstanding command anyway.
+- **Blocking client, one operation at a time.** Chosen: concurrency comes from several clients.
 
 ## Decision
 
@@ -75,13 +75,13 @@ The node submits every request to its own Ratis member. If that member is not th
 - **Opening a session is not idempotent.** A retried `OpenSession` can leave an extra session behind until it expires.
 - **One outstanding command per session.** Only the last result is recorded. Pipelining would need a window of recorded results.
 - **Every keep-alive is a log entry.** Thousands of idle clients would cost log writes; batching or leader-local leases for liveness are possible later.
-- **Ratis's retry cache still exists.** Our requests use unique call IDs, so it never deduplicates them. It still holds an entry per request for its expiry time, which costs memory at high request rates (to measure in M10).
+- **Ratis's retry cache still exists.** Our requests use unique call IDs, so it never deduplicates them. It still holds an entry per request for its expiry time, which costs memory at high request rates (not yet measured).
 - **Mixed versions.** The new command kinds would be rejected by older replicas, so all nodes must be upgraded together (as for any new command kind, ADR-0007).
 - **No authentication.** Anyone who can reach `client_listen` can use the cluster (private networking, ADR-0006).
 
 ## Consequences
 
-- The M5 chaos tests now drive the cluster through the client API. The checker rejects any value observed at two revisions, so a command applied twice would fail the test.
+- The chaos tests now drive the cluster through the client API. The checker rejects any value observed at two revisions, so a command applied twice would fail the test.
 - A deterministic integration test resends an identical command to a new leader after the first leader is killed, after the register is overwritten, and after a snapshot and a restart of every node, and checks that it is never applied again.
-- Leases (M7) will be session-scoped commands: a session is the natural owner identity, and its keep-alives are the natural lease renewal channel.
+- Leases will be session-scoped commands: a session is the natural owner identity, and its keep-alives are the natural lease renewal channel.
 - See [docs/client-api.md](../client-api.md) for each operation's guarantees.

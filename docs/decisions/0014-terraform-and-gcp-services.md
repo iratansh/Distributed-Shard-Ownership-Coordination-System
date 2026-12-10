@@ -9,7 +9,7 @@
 ADR-0006 planned `gcloud` scripts in `deployment/gcp/`, mentioning Terraform as a possible later replacement, and avoided managed services as core dependencies. Two things changed before any provisioning:
 
 - The project owner asked for Terraform, so the cluster can be created and deleted with one command each. The cluster is paid for from free-trial credits, so it should only exist while it is being used.
-- AGENTS.md §7 now says to use whatever GCP services are needed to deploy the system we built. Credits and budget alerts still come first.
+- The deployment goal is now to use whatever GCP services are needed to deploy the system we built. Credits and budget alerts still come first.
 
 ## Problem
 
@@ -41,5 +41,5 @@ ADR-0006 planned `gcloud` scripts in `deployment/gcp/`, mentioning Terraform as 
 
 ## Consequences
 
-- ROADMAP M11 now refers to Terraform. ADR-0006 stays in force for everything this ADR does not change: machine family, one zone, no external IPs, IAP, internal DNS names, and Persistent Disk.
+- ADR-0006 stays in force for everything this ADR does not change: machine family, one zone, no external IPs, IAP, internal DNS names, and Persistent Disk.
 - Cost figures, the steps to create and delete a cluster, and troubleshooting are in [docs/deployment.md](../deployment.md).

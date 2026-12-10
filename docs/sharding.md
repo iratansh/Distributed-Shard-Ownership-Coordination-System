@@ -1,6 +1,6 @@
 # Sharding
 
-How the cluster assigns shards to application workers (ROADMAP M8). Decision record: [ADR-0011](decisions/0011-sharding.md). Timing and clock assumptions are the same as for leases: [lease-design.md](lease-design.md).
+How the cluster assigns shards to application workers. Decision record: [ADR-0011](decisions/0011-sharding.md). Timing and clock assumptions are the same as for leases: [lease-design.md](lease-design.md).
 
 ## Model
 
