@@ -17,7 +17,7 @@ application {
     applicationName = "dsoc-echo"
 }
 
-// A second launcher in the same distribution: dsoc-admin, for membership changes (ROADMAP M9).
+// A second launcher in the same distribution: dsoc-admin, for membership changes (ADR-0012).
 val adminStartScripts = tasks.register<CreateStartScripts>("adminStartScripts") {
     mainClass = "dsoc.tools.admin.AdminMain"
     applicationName = "dsoc-admin"
@@ -37,7 +37,7 @@ distributions {
     }
 }
 
-// dsoc-load, the closed-loop load generator (ROADMAP M10).
+// dsoc-load, the closed-loop load generator (ADR-0013).
 val loadStartScripts = tasks.register<CreateStartScripts>("loadStartScripts") {
     mainClass = "dsoc.tools.load.LoadMain"
     applicationName = "dsoc-load"

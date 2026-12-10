@@ -27,7 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Real {@code dsoc-node} processes on loopback (ROADMAP M3 and M4 exit criteria). */
+/** Real {@code dsoc-node} processes on loopback. */
 @Timeout(180)
 class NodeProcessIntegrationTest {
 

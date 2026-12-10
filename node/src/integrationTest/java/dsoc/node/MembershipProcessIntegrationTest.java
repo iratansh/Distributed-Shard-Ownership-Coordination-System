@@ -30,7 +30,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * ROADMAP M9 exit criterion with real {@code dsoc-node} processes: a fourth node joins while
+ * With real {@code dsoc-node} processes: a fourth node joins while
  * clients write through the client API, and catches up by installing a snapshot because the
  * leader has purged the log it would need.
  */

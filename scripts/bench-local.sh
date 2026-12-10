@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs dsoc-load against three dsoc-node processes on this machine (ROADMAP M10).
+# Runs dsoc-load against three dsoc-node processes on this machine (docs/performance.md).
 #
 # Usage: scripts/bench-local.sh <label> [clients ...]
 #   NODE_OPTS  extra JVM options for the nodes (for example -XX:+UseZGC)

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Failure drill on the GCE cluster (ROADMAP M11): kills the Raft leader's process (SIGKILL) while
+# Failure drill on the GCE cluster: kills the Raft leader's process (SIGKILL) while
 # dsoc-load writes from the load-generator VM, and records how long clients saw no progress.
 #
 # Usage: deployment/gcp/drill-leader-kill.sh [kills]     (default 10)

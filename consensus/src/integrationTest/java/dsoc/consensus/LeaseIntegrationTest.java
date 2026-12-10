@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Lease expiry decided by the leader's timers (ROADMAP M7, ADR-0010), with real Ratis servers. */
+/** Lease expiry decided by the leader's timers (ADR-0010), with real Ratis servers. */
 @Timeout(90)
 class LeaseIntegrationTest {
 

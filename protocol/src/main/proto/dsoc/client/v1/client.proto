@@ -1,5 +1,4 @@
-// Client protocol (ROADMAP M6, ADR-0009; leases M7, ADR-0010; shard maps M8,
-// ADR-0011).
+// Client protocol (ADR-0009; leases ADR-0010; shard maps ADR-0011).
 //
 // Carried in ADR-0002 frames on a node's client_listen address. The frame
 // header's `type` field holds a MessageType; the payload is the matching

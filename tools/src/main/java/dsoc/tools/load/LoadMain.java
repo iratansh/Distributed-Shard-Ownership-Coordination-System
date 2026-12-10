@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.LogManager;
 
 /**
- * A closed-loop load generator for the client API (ROADMAP M10): {@code --clients} threads, each
+ * A closed-loop load generator for the client API (ADR-0013): {@code --clients} threads, each
  * with its own {@link DsocClient}, issue the next operation as soon as the previous completes.
  *
  * <p>Every latency after the warm-up is recorded exactly (no histogram buckets), so the reported

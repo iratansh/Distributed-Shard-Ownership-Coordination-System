@@ -11,7 +11,7 @@ import java.util.OptionalLong;
 
 /**
  * JVM metrics computed at scrape time: heap, garbage collection, threads, CPU, allocation, and
- * resident memory where the OS reports it (Linux {@code /proc}). ROADMAP M10; AGENTS.md §6.3.
+ * resident memory where the OS reports it (Linux {@code /proc}). ADR-0013.
  */
 public final class JvmMetrics implements Metrics.Collector {
 

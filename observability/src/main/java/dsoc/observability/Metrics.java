@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.LongAdder;
 import java.util.function.DoubleSupplier;
 
 /**
- * A registry of metrics (ROADMAP M10). Counters, gauges and histograms are created once and
+ * A registry of metrics (ADR-0013). Counters, gauges and histograms are created once and
  * updated on hot paths without locks; collectors add metrics computed at scrape time (JVM, Raft).
  * Rendered by {@link PrometheusText}.
  *

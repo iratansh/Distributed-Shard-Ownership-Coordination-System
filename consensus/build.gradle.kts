@@ -13,7 +13,7 @@ dependencies {
     api(libs.ratis.server)
     implementation(libs.ratis.grpc)
     implementation(libs.slf4j.api)
-    // Ratis's metrics implementation: its registries are exported to our metrics (ROADMAP M10).
+    // Ratis's metrics implementation: its registries are exported to our metrics (ADR-0013).
     implementation(libs.ratis.metrics.default)
 
     testImplementation("org.junit.jupiter:junit-jupiter-params")

@@ -103,7 +103,7 @@ import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
  * is pushed to the connection's watches; every {@link #WATCH_REFRESH} the current state is sent
  * again, which also tells clients the node is alive.
  *
- * <p><b>Metrics</b> (ROADMAP M10): {@code dsoc_client_request_seconds{op}} from receiving a request
+ * <p><b>Metrics</b> (ADR-0013): {@code dsoc_client_request_seconds{op}} from receiving a request
  * to sending its response, {@code dsoc_raft_request_seconds{kind}} for the part spent waiting for
  * Ratis (commit or read index plus apply), and {@code dsoc_client_requests_total{op,result}}. The
  * difference between the first two is this node's own overhead (decoding, the event loop).

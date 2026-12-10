@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs dsoc-load on the load-generator VM (terraform apply -var loadgen=true) against the GCE
-# cluster, then copies the results into docs/performance/ (ROADMAP M11, docs/performance.md).
+# cluster, then copies the results into docs/performance/ (docs/performance.md).
 #
 # Usage: deployment/gcp/bench-gce.sh <label> [clients ...]
 #   DURATION, WARMUP, MIX as for scripts/bench-local.sh

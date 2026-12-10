@@ -86,7 +86,7 @@ final class NodeRuntime implements AutoCloseable {
     }
 
     /**
-     * Expert tuning (ROADMAP M10): JVM system properties {@code -Ddsoc.ratis.<key>=<value>} are
+     * Expert tuning: JVM system properties {@code -Ddsoc.ratis.<key>=<value>} are
      * applied to Ratis's properties last. The safety check runs afterwards, so these cannot
      * weaken the settings in ADR-0005; see docs/performance.md.
      */
@@ -101,7 +101,7 @@ final class NodeRuntime implements AutoCloseable {
         }
     }
 
-    /** Serves metrics on {@code metrics_listen}, if configured (ROADMAP M10). */
+    /** Serves metrics on {@code metrics_listen}, if configured (ADR-0013). */
     private static Optional<MetricsServer> startMetrics(NodeConfig config, ConsensusServer consensus, Metrics metrics, Logger log)
             throws IOException {
         if (config.metricsListen().isEmpty()) {

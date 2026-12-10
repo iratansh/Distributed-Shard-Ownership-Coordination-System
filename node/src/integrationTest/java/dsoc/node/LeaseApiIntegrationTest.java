@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Leases, fencing tokens and ownership watches through the client API (ROADMAP M7). */
+/** Leases, fencing tokens and ownership watches through the client API (ADR-0010). */
 @Timeout(180)
 class LeaseApiIntegrationTest {
 

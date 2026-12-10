@@ -16,7 +16,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
- * Lease holders competing for one resource and writing to a fenced store (ROADMAP M7).
+ * Lease holders competing for one resource and writing to a fenced store (ADR-0010).
  *
  * <p>Each holder loops: acquire the lease; while it is valid, write to the store with its token,
  * renewing when half the validity is used. Holders sometimes <em>pause</em> (sleep) between

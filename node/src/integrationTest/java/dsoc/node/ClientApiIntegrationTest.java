@@ -31,7 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
-/** The client protocol against real {@code dsoc-node} processes (ROADMAP M6). */
+/** The client protocol against real {@code dsoc-node} processes (ADR-0009). */
 @Timeout(180)
 class ClientApiIntegrationTest {
 
@@ -82,7 +82,7 @@ class ClientApiIntegrationTest {
     }
 
     /**
-     * ROADMAP M6 exit criterion: an identical retry of a command, sent to a different leader after
+     * An identical retry of a command, sent to a different leader after
      * the first one died, after the register was overwritten, and after a snapshot and a restart
      * of the whole cluster, returns the first result and never applies again.
      */

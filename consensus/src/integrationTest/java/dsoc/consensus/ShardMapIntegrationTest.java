@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Shard map expiry decided by the leader's timers (ROADMAP M8), with real Ratis servers. */
+/** Shard map expiry decided by the leader's timers (ADR-0011), with real Ratis servers. */
 @Timeout(90)
 class ShardMapIntegrationTest {
 

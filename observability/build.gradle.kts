@@ -1,4 +1,4 @@
-// Metrics in the Prometheus text format, served over HTTP (ROADMAP M10, ADR-0013). JDK only.
+// Metrics in the Prometheus text format, served over HTTP (ADR-0013). JDK only.
 
 plugins {
     id("dsoc.java-conventions")

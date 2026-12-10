@@ -21,7 +21,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 
 /**
- * Shard maps (ROADMAP M8, ADR-0011): members, assignments and the deterministic rebalancer. Part
+ * Shard maps (ADR-0011): members, assignments and the deterministic rebalancer. Part
  * of {@link CoordinationState}: pure, no clocks.
  *
  * <p><b>Membership</b> is a lease per member (token = log index of the join), renewed as a

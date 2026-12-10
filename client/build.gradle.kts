@@ -1,4 +1,4 @@
-// Java client library for the client protocol (ROADMAP M6, ADR-0009).
+// Java client library for the client protocol (ADR-0009).
 
 plugins {
     id("dsoc.java-conventions")

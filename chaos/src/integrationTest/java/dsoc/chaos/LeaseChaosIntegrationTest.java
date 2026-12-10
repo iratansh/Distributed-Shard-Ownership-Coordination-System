@@ -20,7 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * ROADMAP M7 exit criterion: under partitions, process pauses and crashes of cluster nodes, and
+ * Under partitions, process pauses and crashes of cluster nodes, and
  * "GC pauses" of lease holders, no two holders' validity windows overlap, and the fenced resource
  * never accepts a stale token after a newer one. See {@link LeaseWorkload} and
  * {@link LeaseChecker}. Needs Docker; skipped without it.

@@ -12,7 +12,7 @@ import java.util.Objects;
  * <p>Ratis logs through SLF4J, which discovers its backend once per JVM through
  * {@link java.util.ServiceLoader}. This package provides that backend ({@link Slf4jProvider}), and
  * this class holds where its output goes. That makes {@link #install} the one deliberate piece of
- * global mutable state in our code (AGENTS.md §3, ADR-0005): SLF4J offers no way to pass a sink
+ * global mutable state in our code (ADR-0005): SLF4J offers no way to pass a sink
  * explicitly. Our own code keeps using explicitly passed {@link Logger}s.
  *
  * <p>Until {@link #install} is called, Ratis output goes to stderr at WARN and above.

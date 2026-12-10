@@ -15,7 +15,7 @@ import java.util.Optional;
 import java.util.logging.LogManager;
 
 /**
- * Operator commands for cluster membership (ROADMAP M9): {@code dsoc-admin --config <path>
+ * Operator commands for cluster membership (ADR-0012): {@code dsoc-admin --config <path>
  * members | add <id>@<host>:<port> | remove <id>}. Reaches the cluster through the members listed
  * in any node's configuration file. See docs/operations.md.
  */

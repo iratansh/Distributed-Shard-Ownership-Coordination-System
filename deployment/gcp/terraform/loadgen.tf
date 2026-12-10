@@ -1,4 +1,4 @@
-# Optional load generator inside the VPC (ROADMAP M11 benchmarks). Clients follow leader
+# Optional load generator inside the VPC (for benchmarks). Clients follow leader
 # redirects to internal DNS names, so load must come from inside the network, and from a VM of
 # its own so that it does not compete with a node for CPU.
 

@@ -1,4 +1,4 @@
-# Cost alerts (AGENTS.md §7, ADR-0006). A budget only sends e-mails to the billing account's
+# Cost alerts (ADR-0006). A budget only sends e-mails to the billing account's
 # administrators; it never stops spending. `terraform destroy` stops it.
 #
 # Credits are excluded, so alerts track what the resources cost, not what is left to pay:

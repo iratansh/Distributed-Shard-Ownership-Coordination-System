@@ -23,7 +23,7 @@ import org.apache.ratis.retry.RetryPolicies;
 import org.apache.ratis.util.TimeDuration;
 
 /**
- * Adds and removes members of the cluster's Raft group (ROADMAP M9), through Ratis's
+ * Adds and removes members of the cluster's Raft group (ADR-0012), through Ratis's
  * {@code setConfiguration}: Raft's joint consensus, so the group is never without a majority of
  * both the old and the new member set during the change.
  *

@@ -35,7 +35,7 @@ import org.apache.ratis.util.TimeDuration;
 
 /**
  * A cluster of {@code dsoc-node} processes, one per Docker container, on a private Docker network,
- * with fault injection (ROADMAP M5).
+ * with fault injection.
  *
  * <ul>
  *   <li>Containers run {@code sleep infinity}; node processes are started inside them with {@code
@@ -211,7 +211,7 @@ public final class DockerCluster implements AutoCloseable {
     }
 
     /**
-     * Cuts node {@code id} off from clients but not from its peers (ROADMAP M9): drops incoming
+     * Cuts node {@code id} off from clients but not from its peers: drops incoming
      * traffic to its client port. Clients must use other nodes until {@link #heal}.
      */
     public void isolateFromClients(long id) throws IOException {
@@ -236,7 +236,7 @@ public final class DockerCluster implements AutoCloseable {
         }
     }
 
-    /** A client of the cluster's client API (ROADMAP M6), through the published client ports. Thread-safe. */
+    /** A client of the cluster's client API, through the published client ports. Thread-safe. */
     public DsocClient dsocClient(DsocClient.Options options) {
         return new DsocClient(clusterId, clientAddresses, options);
     }

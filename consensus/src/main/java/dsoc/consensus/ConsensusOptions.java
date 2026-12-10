@@ -11,7 +11,7 @@ import org.apache.ratis.conf.RaftProperties;
  * <p>Election timeouts are deliberately longer than Ratis's defaults (150–300 ms). A JVM
  * garbage-collection pause or a throttled shared-core VM can stall a healthy leader for hundreds
  * of milliseconds, and every stall longer than the election timeout causes a needless election.
- * The defaults are revisited with measured pause times in ROADMAP M10.
+ * Revisit the defaults against measured pause times (docs/performance.md).
  *
  * @param electionTimeoutMin lower bound of the randomized election timeout
  * @param electionTimeoutMax upper bound of the randomized election timeout

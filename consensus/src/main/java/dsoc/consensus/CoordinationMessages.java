@@ -26,7 +26,7 @@ import org.apache.ratis.thirdparty.com.google.protobuf.UnsafeByteOperations;
 
 /**
  * Builds Ratis messages for state-machine commands and queries, and decodes their replies. Used by
- * Ratis clients (tests and tools) until the client API (ROADMAP M6) exists.
+ * Ratis clients (tests and tools), which do not go through the client API.
  */
 public final class CoordinationMessages {
 

@@ -17,7 +17,7 @@ import java.util.function.Supplier;
 
 /**
  * Concurrent clients issuing reads, writes and compare-and-sets on a few registers through the
- * client API (ROADMAP M6), recording every operation in a {@link History}.
+ * client API, recording every operation in a {@link History}.
  *
  * <p>Every write writes a distinct value (client number and sequence number), as the checker
  * requires. Compare-and-sets expect the last revision this client saw for the key, so some succeed

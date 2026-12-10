@@ -45,14 +45,14 @@ import java.util.TreeSet;
  * <p>No clocks, randomness, I/O, threads or Ratis types. Given the same sequence of
  * {@code (index, command)} pairs, every instance reaches the same state and returns the same
  * results, which is what lets every replica stay identical and lets a snapshot plus the rest of
- * the log reproduce exactly the state of a full replay (ROADMAP M4).
+ * the log reproduce exactly the state of a full replay.
  *
  * <p>State today: a map of <em>registers</em>, each holding a value and a revision (the log index
  * of its last write), and client <em>sessions</em>. Registers give the failure-testing harness
  * (M5) linearizable operations to check; lease and ownership commands (M7) are added alongside
  * them.
  *
- * <p><b>Sessions (exactly-once, ROADMAP M6).</b> A client opens a session (its ID is the log index
+ * <p><b>Sessions (exactly-once, ADR-0009).</b> A client opens a session (its ID is the log index
  * of the {@code OpenSession} command) and numbers its commands 1, 2, 3, ... A command carrying a
  * session is applied at most once per sequence number:
  *
@@ -68,8 +68,8 @@ import java.util.TreeSet;
  * Gaps are allowed: a client that gives up on a request may move on to the next sequence. Only the
  * last result is recorded, so a client has one command outstanding per session.
  *
- * <p><b>Leases (ROADMAP M7).</b> A lease gives one owner a resource. Its fencing token is the log
- * index of the grant, so a later grant always has a higher token (ROADMAP D4). The state never
+ * <p><b>Leases (ADR-0010).</b> A lease gives one owner a resource. Its fencing token is the log
+ * index of the grant, so a later grant always has a higher token. The state never
  * expires a lease by itself: only an {@code ExpireLease} command does, which the leader submits
  * when its monotonic timer for the lease runs out, and which has no effect if the lease was
  * renewed or re-granted since the timer started. See {@code LeaseKeeper} and ADR-0010.

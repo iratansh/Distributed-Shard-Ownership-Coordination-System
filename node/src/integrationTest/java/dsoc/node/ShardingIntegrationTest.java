@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * ROADMAP M8 exit criterion, with real {@code dsoc-node} processes and in-process workers: after a
+ * With real {@code dsoc-node} processes and in-process workers: after a
  * worker crashes, exactly its shards move (the theoretical minimum), the time each moved shard has
  * no owner is bounded and measured, and no two workers' ownership of a shard ever overlaps. A
  * joining worker takes its shards through rate-limited handoffs.

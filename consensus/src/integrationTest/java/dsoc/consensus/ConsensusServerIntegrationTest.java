@@ -319,7 +319,7 @@ class ConsensusServerIntegrationTest {
         }
     }
 
-    /** Membership and failure suspicion from Ratis (ROADMAP M8): contact times grow for a stopped peer. */
+    /** Membership and failure suspicion from Ratis: contact times grow for a stopped peer. */
     @Test
     void theLeaderReportsHowRecentlyEachFollowerWasHeardFrom() throws Exception {
         try (LocalCluster cluster = new LocalCluster(dataRoot, 3)) {

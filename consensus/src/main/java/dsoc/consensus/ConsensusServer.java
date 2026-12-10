@@ -37,7 +37,7 @@ import org.apache.ratis.util.LifeCycle;
  * that lacks committed entries. So the server refuses to start without existing storage unless
  * {@code format} is true, and refuses to format over existing storage. Format only a node that is
  * joining a brand-new cluster. Replacing a member that lost its disk needs a membership change
- * (ROADMAP M9).
+ * (ADR-0012).
  *
  * <p><b>Unexpected member shutdown.</b> Ratis closes this node's group member, but not the
  * server or the process, when it hits an error it cannot recover from: for example when the state
@@ -45,7 +45,7 @@ import org.apache.ratis.util.LifeCycle;
  * looks alive to a supervisor but takes no part in the cluster. Ratis does not notify the state
  * machine in that case, so a watchdog thread checks the member's lifecycle every {@link
  * #WATCHDOG_PERIOD_MS} ms and completes {@link #stoppedUnexpectedly()}; the node then exits so it
- * can be restarted (ROADMAP M5).
+ * can be restarted.
  *
  * <p>Thread-safe: the methods delegate to Ratis, which synchronizes internally. The watchdog thread
  * only reads the member's lifecycle state and completes a future.
@@ -60,7 +60,7 @@ public final class ConsensusServer implements AutoCloseable {
     private final CompletableFuture<String> stoppedUnexpectedly = new CompletableFuture<>();
     // Requests submitted through submit() use one client ID and unique call IDs, so Ratis's retry
     // cache never treats two of them as the same request; deduplication is done by client
-    // sessions in the state machine (ROADMAP M6).
+    // sessions in the state machine (ADR-0009).
     private final ClientId clientId = ClientId.randomId();
     private final AtomicLong callIds = new AtomicLong();
     private final ScheduledExecutorService watchdog;
@@ -175,7 +175,7 @@ public final class ConsensusServer implements AutoCloseable {
     /**
      * How recently a peer was heard from, as this member sees it: on the leader, each follower's
      * last reply; on a follower, the leader's last request. Failure <em>suspicion</em> only: a
-     * large value means slow or unreachable, not crashed (ADR-0011, ROADMAP D5).
+     * large value means slow or unreachable, not crashed (ADR-0011).
      *
      * @param nodeId the peer
      * @param lastContactMs milliseconds since the last successful exchange
@@ -229,7 +229,7 @@ public final class ConsensusServer implements AutoCloseable {
 
     /**
      * Whether this node is in its member's latest known group configuration. False once the
-     * node has been removed from the group (ROADMAP M9). Also true when the member cannot be
+     * node has been removed from the group (ADR-0012). Also true when the member cannot be
      * read, so that a failure is not mistaken for a removal.
      */
     public boolean isMember() {

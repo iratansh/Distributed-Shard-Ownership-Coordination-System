@@ -3,7 +3,7 @@ package dsoc.client;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * The downstream half of fencing (ROADMAP M7, ADR-0010): a resource that leaseholders change
+ * The downstream half of fencing (ADR-0010): a resource that leaseholders change
  * keeps one of these and admits a change only if its fencing token is at least the highest token
  * seen for that resource.
  *

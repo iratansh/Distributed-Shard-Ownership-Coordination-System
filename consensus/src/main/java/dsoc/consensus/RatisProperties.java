@@ -47,14 +47,14 @@ public final class RatisProperties {
         RaftServerConfigKeys.Rpc.setTimeoutMin(properties, millis(options.electionTimeoutMin().toMillis()));
         RaftServerConfigKeys.Rpc.setTimeoutMax(properties, millis(options.electionTimeoutMax().toMillis()));
 
-        // State-machine snapshots (ROADMAP M4): taken every snapshotThreshold applied entries.
+        // State-machine snapshots: taken every snapshotThreshold applied entries.
         RaftServerConfigKeys.Snapshot.setAutoTriggerEnabled(properties, true);
         RaftServerConfigKeys.Snapshot.setAutoTriggerThreshold(properties, options.snapshotThreshold());
         RaftServerConfigKeys.Snapshot.setCreationGap(
                 properties, Math.min(options.snapshotThreshold(), RaftServerConfigKeys.Snapshot.CREATION_GAP_DEFAULT));
         RaftServerConfigKeys.Snapshot.setRetentionFileNum(properties, SNAPSHOTS_RETAINED);
 
-        // Log purging (ROADMAP M9). Ratis purges whole closed segments, so the segment size bounds
+        // Log purging (ADR-0012). Ratis purges whole closed segments, so the segment size bounds
         // how much log outlives a snapshot. Purge up to the snapshot even while a follower lags or
         // is down (it then installs the snapshot), so the log stays bounded through long outages;
         // keep the last snapshot threshold's worth of entries, so a briefly lagging follower still

@@ -3,7 +3,7 @@ package dsoc.client;
 import java.util.List;
 
 /**
- * A worker's membership in a shard map, as of a join or renewal (ROADMAP M8).
+ * A worker's membership in a shard map, as of a join or renewal (ADR-0011).
  *
  * @param map the shard map
  * @param member this worker

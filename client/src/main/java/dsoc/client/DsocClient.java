@@ -52,7 +52,7 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * A client for a dsoc cluster (ROADMAP M6, ADR-0009).
+ * A client for a dsoc cluster (ADR-0009).
  *
  * <p><b>Exactly-once commands.</b> The client opens a session on first use and numbers its
  * commands. A command that fails in a way that leaves its outcome open (a timeout, a lost

@@ -16,7 +16,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
- * Decides expiry on the leader (ROADMAP M7–M8, ADR-0010, ADR-0011): of resource leases, of shard
+ * Decides expiry on the leader (ADR-0010, ADR-0011): of resource leases, of shard
  * map memberships, and of shard handoffs the old owner did not acknowledge.
  *
  * <p>The replicated state never expires anything by itself. While this node is the leader, the

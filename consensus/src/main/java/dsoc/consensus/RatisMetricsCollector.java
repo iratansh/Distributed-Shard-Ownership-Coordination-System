@@ -14,7 +14,7 @@ import org.apache.ratis.thirdparty.com.codahale.metrics.Snapshot;
 import org.apache.ratis.thirdparty.com.codahale.metrics.Timer;
 
 /**
- * Exports Ratis's own metrics (ROADMAP M10): every registry in Ratis's per-JVM {@link
+ * Exports Ratis's own metrics (ADR-0013): every registry in Ratis's per-JVM {@link
  * MetricRegistries}, which Ratis owns. Gauges and counters are exported as they are; timers as
  * their count and the mean and quantiles of Ratis's sliding window, in seconds. Names are
  * prefixed {@code ratis_} and sanitized.

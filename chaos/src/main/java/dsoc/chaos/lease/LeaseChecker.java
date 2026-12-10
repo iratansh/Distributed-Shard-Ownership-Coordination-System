@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 /**
- * Checks what lease holders and a fenced resource observed (ROADMAP M7 exit criterion). All times
+ * Checks what lease holders and a fenced resource observed. All times
  * come from {@link System#nanoTime()} in one JVM. Check complete data only: with grants missing,
  * two grants that were not consecutive look consecutive.
  *

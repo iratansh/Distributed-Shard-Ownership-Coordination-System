@@ -1,5 +1,5 @@
-// JMH microbenchmarks (ROADMAP M10). Run: ./gradlew :benchmarks:jmh [-Pjmh.args="..."].
-// Microbenchmarks measure one JVM's hot paths; they are not cluster performance (AGENTS.md 6.3).
+// JMH microbenchmarks. Run: ./gradlew :benchmarks:jmh [-Pjmh.args="..."].
+// Microbenchmarks measure one JVM's hot paths; they are not cluster performance.
 
 import net.ltgt.gradle.errorprone.errorprone
 

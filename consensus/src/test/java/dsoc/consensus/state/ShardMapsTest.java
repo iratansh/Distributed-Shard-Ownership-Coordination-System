@@ -31,7 +31,7 @@ import java.util.Map;
 import java.util.SplittableRandom;
 import org.junit.jupiter.api.Test;
 
-/** Shard maps and the deterministic rebalancer (ROADMAP M8). */
+/** Shard maps and the deterministic rebalancer (ADR-0011). */
 class ShardMapsTest {
 
     private final CoordinationState state = new CoordinationState();

@@ -1,4 +1,4 @@
-# Runtime image: dsoc-node, plus dsoc-admin and dsoc-load for operations (ROADMAP M11).
+# Runtime image: dsoc-node, plus dsoc-admin and dsoc-load for operations.
 #
 # The build context is a directory holding the two Gradle distributions, as prepared by
 # deployment/gcp/push-image.sh:

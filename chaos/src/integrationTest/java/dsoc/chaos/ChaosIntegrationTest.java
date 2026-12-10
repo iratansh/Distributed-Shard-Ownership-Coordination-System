@@ -29,8 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 /**
- * Randomized fault injection against three real {@code dsoc-node} processes in Docker (ROADMAP M5
- * and M6 exit criteria): crashes, pauses, partitions and a degraded network during a concurrent
+ * Randomized fault injection against three real {@code dsoc-node} processes in Docker: crashes, pauses, partitions and a degraded network during a concurrent
  * register workload through the client API. The recorded history must be linearizable (which
  * includes: no retried command applied twice), and all replicas must converge.
  *
@@ -51,7 +50,7 @@ class ChaosIntegrationTest {
     }
 
     /**
-     * ROADMAP M9: a five-node cluster under an aggressive schedule that also loses a majority and
+     * A five-node cluster under an aggressive schedule that also loses a majority and
      * overlaps faults. The cluster is unavailable while a majority is down, so the progress bar is
      * lower; safety (linearizability, convergence) must hold all the same.
      */

@@ -1,4 +1,4 @@
-# Three dsoc nodes on Compute Engine (ROADMAP M11, ADR-0006, ADR-0014).
+# Three dsoc nodes on Compute Engine (ADR-0006, ADR-0014).
 #
 # Everything a cluster needs is created here and removed by `terraform destroy`, including the
 # data disks. Only the enabled APIs are left behind (disabling them on destroy would break a

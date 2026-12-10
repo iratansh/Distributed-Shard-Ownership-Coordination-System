@@ -1,4 +1,4 @@
-// Failure testing (ROADMAP M5): operation histories, a linearizability checker, and a
+// Failure testing: operation histories, a linearizability checker, and a
 // fault injector that runs dsoc-node processes in Docker containers.
 
 plugins {

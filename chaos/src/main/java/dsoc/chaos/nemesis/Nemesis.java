@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
  * Injects a random schedule of faults into a {@link DockerCluster}: process crashes, process pauses
  * (standing in for long GC pauses), network partitions, and network delay with packet loss. By
  * default at most one node is crashed, paused or isolated at a time, so a majority is always able to
- * make progress. In aggressive mode (ROADMAP M9) the schedule also loses a majority at once and
+ * make progress. In aggressive mode the schedule also loses a majority at once and
  * overlaps two faults on different nodes; the cluster may then be unavailable for a while, and must
  * stay safe. Each fault is healed before the next starts.
  *

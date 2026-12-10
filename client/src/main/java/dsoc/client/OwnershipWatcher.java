@@ -27,7 +27,7 @@ import java.util.Optional;
 import java.util.TreeMap;
 
 /**
- * Follows the owner of one resource ({@code WatchOwnership}, ROADMAP M7) and reports changes.
+ * Follows the owner of one resource ({@code WatchOwnership}) and reports changes.
  *
  * <p><b>Not linearizable.</b> Events reflect what one node has applied, so they can lag behind the
  * cluster, and intermediate owners can be skipped. Use them to react (for example, to try to

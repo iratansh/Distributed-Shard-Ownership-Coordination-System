@@ -1,12 +1,12 @@
 # Versions of external libraries. Keep this list short: every entry is a
-# dependency to justify (AGENTS.md §3).
+# dependency to justify.
 
 [versions]
 ratis = "3.3.1"   # ADR-0005
 slf4j = "2.0.18"  # the SLF4J API version Ratis 3.3.1 is built against
-protobuf = "4.36.2"  # protobuf-java and protoc (ROADMAP M4)
+protobuf = "4.36.2"  # protobuf-java and protoc
 protobuf-plugin = "0.10.1"
-jmh = "1.37"   # benchmarks (ROADMAP M10)
+jmh = "1.37"   # benchmarks
 
 [libraries]
 ratis-server = { module = "org.apache.ratis:ratis-server", version.ref = "ratis" }

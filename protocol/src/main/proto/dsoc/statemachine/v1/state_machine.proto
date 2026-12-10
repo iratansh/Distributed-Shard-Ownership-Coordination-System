@@ -1,5 +1,5 @@
-// Replicated state machine messages (ROADMAP M4; client sessions M6; leases M7;
-// shard maps M8).
+// Replicated state machine messages (ADR-0007; client sessions ADR-0009;
+// leases ADR-0010; shard maps ADR-0011).
 //
 // A Command is the payload of one Raft log entry. Every replica applies the
 // same commands in the same order and must produce the same CommandResult, so
@@ -70,7 +70,7 @@ message KeepAlive {}
 message CloseSession {}
 
 // Grants a lease on a free resource. The lease's fencing token is the log
-// index of this command (ROADMAP D4).
+// index of this command.
 message AcquireLease {
   string resource = 1;
   string owner = 2;          // the holder's identity, reported by GetOwner

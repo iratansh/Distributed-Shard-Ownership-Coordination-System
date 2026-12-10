@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Adding and removing members through Ratis's joint consensus (ROADMAP M9). */
+/** Adding and removing members through Ratis's joint consensus (ADR-0012). */
 @Timeout(120)
 class MembershipIntegrationTest {
 
@@ -53,7 +53,7 @@ class MembershipIntegrationTest {
         return members.stream().map(ClusterMember::id).toList();
     }
 
-    /** ROADMAP M9 exit criterion, in-process: a fourth node joins under load and catches up via snapshot. */
+    /** In-process: a fourth node joins under load and catches up via snapshot. */
     @Test
     void aFourthNodeJoinsUnderLoadAndCatchesUpViaASnapshot() throws Exception {
         try (LocalCluster cluster = new LocalCluster(dataRoot, 3, PURGING);
@@ -139,7 +139,7 @@ class MembershipIntegrationTest {
     }
 
     /**
-     * Log retention (ROADMAP M9): a follower that is down does not pin the leader's log; when it
+     * Log retention: a follower that is down does not pin the leader's log; when it
      * returns, it installs a snapshot.
      */
     @Test

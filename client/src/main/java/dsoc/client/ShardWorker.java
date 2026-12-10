@@ -10,7 +10,7 @@ import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Runs a worker's membership in a shard map (ROADMAP M8, ADR-0011) and tells the application which
+ * Runs a worker's membership in a shard map (ADR-0011) and tells the application which
  * shards it may use.
  *
  * <p>The worker joins, then renews its membership every third of its duration. Each renewal

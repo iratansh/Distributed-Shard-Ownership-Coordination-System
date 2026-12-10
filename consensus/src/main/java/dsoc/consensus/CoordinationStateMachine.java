@@ -107,7 +107,7 @@ public final class CoordinationStateMachine extends BaseStateMachine {
         this(log, Metrics.NOOP);
     }
 
-    /** @param metrics records apply and snapshot times (ROADMAP M10) */
+    /** @param metrics records apply and snapshot times */
     public CoordinationStateMachine(Logger log, Metrics metrics) {
         this.log = log;
         this.applySeconds = metrics.histogram("dsoc_statemachine_apply_seconds",
